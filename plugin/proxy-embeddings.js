@@ -2,6 +2,12 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+/**
+ * Endpoint layouts that already answered successfully, keyed by provider and
+ * base URL. Lets a proxied setup skip the failing probe on later batches.
+ */
+const resolvedEmbeddingEndpoints = new Map();
+
 export function connectionApiUrl(apiUrl, resource, { appendVersion = false } = {}) {
     const url = new URL(apiUrl);
     const base = url.pathname.replace(/\/+$/, '');
@@ -12,7 +18,39 @@ export function connectionApiUrl(apiUrl, resource, { appendVersion = false } = {
 
 // Match ST's base-URL convention while preserving reverse-proxy prefixes.
 export function proxyEmbeddingUrl(apiUrl) {
-    return connectionApiUrl(apiUrl, 'embeddings', { appendVersion: true });
+    return proxyEmbeddingUrls(apiUrl)[0];
+}
+
+/**
+ * Builds the ordered embedding endpoints for a vLLM-compatible base URL.
+ *
+ * The saved URL is honored as a base: a reverse-proxy prefix such as
+ * `http://host:17777/cute/qwen` is kept, and `/v1` is only added when missing.
+ * The plain `/v1/embeddings` at the server root is kept as a backup so regular
+ * non-proxied servers (and proxies without a prefix) keep working.
+ * @param {string} apiUrl - Saved connection URL
+ * @returns {URL[]} - Candidate endpoints, most specific first
+ */
+export function proxyEmbeddingUrls(apiUrl) {
+    const url = new URL(apiUrl);
+    const base = url.pathname.replace(/\/+$/, '');
+    /** @type {URL[]} */
+    const urls = [];
+
+    const add = (pathname) => {
+        const candidate = new URL(url.href);
+        candidate.pathname = pathname;
+        if (!urls.some(existing => existing.href === candidate.href)) urls.push(candidate);
+    };
+
+    if (base.endsWith('/embeddings')) add(base);
+    else if (base.endsWith('/v1')) add(`${base}/embeddings`);
+    else add(`${base}/v1/embeddings`);
+
+    // Backup: the endpoint directly at the server root.
+    add('/v1/embeddings');
+
+    return urls;
 }
 
 export async function loadProxyEmbeddingHost() {
@@ -42,21 +80,45 @@ export function setConnectionHeaders(headers, { source, apiUrl, secretId }, dire
     host.setAdditionalHeadersByType(headers, source, apiUrl, directories);
 }
 
+/**
+ * Orders candidates so the layout that worked last time is tried first.
+ * @param {URL[]} candidates - Endpoints built from the saved URL
+ * @param {string} known - Previously resolved endpoint
+ * @returns {URL[]} - Candidates, best known first
+ */
+function preferKnownEndpoint(candidates, known) {
+    const index = known ? candidates.findIndex(candidate => candidate.href === known) : -1;
+    if (index <= 0) return candidates;
+    return [candidates[index], ...candidates.slice(0, index), ...candidates.slice(index + 1)];
+}
+
 export async function getProxyBatchVector(texts, provider, directories, host) {
     const headers = { 'Content-Type': 'application/json' };
     const source = provider.source || 'vllm';
     setConnectionHeaders(headers, { ...provider, source }, directories, host);
-    const url = source === 'vllm' ? proxyEmbeddingUrl(provider.apiUrl) : connectionApiUrl(provider.apiUrl, 'embeddings');
-    const response = await host.fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ input: texts, model: provider.model }),
-    });
-    if (!response.ok) {
-        const name = source === 'vllm' ? 'VLLM' : 'OpenRouter';
-        throw new Error(`${name}: Failed to get vector for text: ${response.status} ${response.statusText} ${await response.text()}`);
+    const name = source === 'vllm' ? 'VLLM' : 'OpenRouter';
+    const cacheKey = `${source}|${provider.apiUrl}`;
+    const candidates = preferKnownEndpoint(
+        source === 'vllm' ? proxyEmbeddingUrls(provider.apiUrl) : [connectionApiUrl(provider.apiUrl, 'embeddings')],
+        resolvedEmbeddingEndpoints.get(cacheKey));
+    /** @type {Error | undefined} */
+    let lastError;
+    for (const url of candidates) {
+        const response = await host.fetch(url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ input: texts, model: provider.model }),
+        });
+        if (!response.ok) {
+            lastError = new Error(`${name}: Failed to get vector for text: ${response.status} ${response.statusText} ${await response.text()}`);
+            // Only a missing endpoint means the layout is wrong. Surface everything else as-is.
+            if (response.status !== 404 || url === candidates[candidates.length - 1]) throw lastError;
+            continue;
+        }
+        resolvedEmbeddingEndpoints.set(cacheKey, url.href);
+        const data = await response.json();
+        if (!Array.isArray(data?.data)) throw new Error('API response was not an array');
+        return data.data.sort((left, right) => left.index - right.index).map(item => item.embedding);
     }
-    const data = await response.json();
-    if (!Array.isArray(data?.data)) throw new Error('API response was not an array');
-    return data.data.sort((left, right) => left.index - right.index).map(item => item.embedding);
+    throw lastError;
 }

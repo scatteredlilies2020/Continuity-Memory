@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getProxyBatchVector, proxyEmbeddingUrl } from '../plugin/proxy-embeddings.js';
+import { getProxyBatchVector, proxyEmbeddingUrl, proxyEmbeddingUrls } from '../plugin/proxy-embeddings.js';
 import { getModelCatalog } from '../plugin/model-discovery.js';
 import { hostEmbedTexts } from '../plugin/vector-store.js';
 
@@ -14,6 +14,24 @@ test('proxy embeddings support regular ST base URLs and fork reverse-proxy prefi
         ['http://127.0.0.1:17777/cute/openai/v1///', 'http://127.0.0.1:17777/cute/openai/v1/embeddings'],
         ['https://proxy.example/prefix/v1?region=test', 'https://proxy.example/prefix/v1/embeddings?region=test'],
     ]) assert.equal(proxyEmbeddingUrl(base).href, endpoint);
+});
+
+test('proxy embedding layouts keep the prefix and fall back to the server root', () => {
+    assert.deepEqual(
+        proxyEmbeddingUrls('http://127.0.0.1:17777/cute/qwen').map(url => url.href),
+        ['http://127.0.0.1:17777/cute/qwen/v1/embeddings', 'http://127.0.0.1:17777/v1/embeddings']);
+    assert.deepEqual(
+        proxyEmbeddingUrls('http://127.0.0.1:17777/cute/qwen/v1').map(url => url.href),
+        ['http://127.0.0.1:17777/cute/qwen/v1/embeddings', 'http://127.0.0.1:17777/v1/embeddings']);
+    assert.deepEqual(
+        proxyEmbeddingUrls('https://api.openai.com').map(url => url.href),
+        ['https://api.openai.com/v1/embeddings']);
+    assert.deepEqual(
+        proxyEmbeddingUrls('https://api.openai.com/v1').map(url => url.href),
+        ['https://api.openai.com/v1/embeddings']);
+    assert.deepEqual(
+        proxyEmbeddingUrls('https://api.openai.com/v1/embeddings').map(url => url.href),
+        ['https://api.openai.com/v1/embeddings']);
 });
 
 test('proxy model discovery preserves the prefix and uses the embedding credentials', async () => {
@@ -90,7 +108,37 @@ test('host embedding batches preserve prefixes, model, ST auth headers, and vect
     assert.deepEqual(vectors, texts.map((_, index) => [index]));
 });
 
-test('proxy failures retain the upstream status and never retry another endpoint', async () => {
+test('proxy 404 falls back once to the server root endpoint', async () => {
+    const calls = [];
+    const host = {
+        setAdditionalHeadersByType() {},
+        async fetch(url) {
+            calls.push(url.href);
+            if (url.href === 'http://127.0.0.1:17777/cute/qwen/v1/embeddings') {
+                return { ok: false, status: 404, statusText: 'Not Found', text: async () => '{"error":"Not found"}' };
+            }
+            return { ok: true, json: async () => ({ data: [{ index: 0, embedding: [7] }] }) };
+        },
+    };
+    const vector = await getProxyBatchVector(['test'], { apiUrl: 'http://127.0.0.1:17777/cute/qwen', model: 'embed-model' }, {}, host);
+    assert.deepEqual(vector, [[7]]);
+    assert.deepEqual(calls, ['http://127.0.0.1:17777/cute/qwen/v1/embeddings', 'http://127.0.0.1:17777/v1/embeddings']);
+});
+
+test('proxy failures other than a missing endpoint are never retried', async () => {
+    let calls = 0;
+    const host = {
+        setAdditionalHeadersByType() {},
+        async fetch() {
+            calls++;
+            return { ok: false, status: 500, statusText: 'Internal Server Error', text: async () => '{"error":"boom"}' };
+        },
+    };
+    await assert.rejects(getProxyBatchVector(['test'], { apiUrl: 'https://proxy.example/prefix', model: 'embed-model' }, {}, host), /500 Internal Server Error.*boom/);
+    assert.equal(calls, 1);
+});
+
+test('proxy failures retain the upstream status when every layout is missing', async () => {
     let calls = 0;
     const host = {
         setAdditionalHeadersByType() {},
@@ -100,7 +148,7 @@ test('proxy failures retain the upstream status and never retry another endpoint
         },
     };
     await assert.rejects(getProxyBatchVector(['test'], { apiUrl: 'https://proxy.example/prefix', model: 'embed-model' }, {}, host), /404 Not Found.*Not found/);
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
 });
 
 test('proxy embeddings reject malformed response data', async () => {
