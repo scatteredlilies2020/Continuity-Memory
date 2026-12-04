@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { activeChronicleNodes, addChroniclePromotion, chronicleAllowance, chronicleCompressionGuide, chronicleContextShare, chronicleSize, chronicleSourceBudget, chronicleTokenBudget, chronicleTokenTarget, nextChroniclePromotion, renderChronicleFrontier, validateChronicleCompression } from '../extension/chronicle.js';
-import { chronicleProseOutputTokens, chronicleRetrySources, retryChroniclePromotion } from '../extension/chronicle-retry.js';
+import { chronicleProseOutputTokens, chronicleRetrySources, isChronicleTruncationError, retryChroniclePromotion } from '../extension/chronicle-retry.js';
 import { buildMemoryPrompt } from '../extension/retrieval.js';
 
 const node = (id, level, from, chatKey = 'chat') => ({ id, level, from, to: from + 9, chatKey, childIds: [], text: `${id} ${'Consequential history. '.repeat(160)}` });
@@ -267,12 +267,23 @@ test('a Chronicle parent is sent without a wire output cap unless one is configu
     assert.equal(chronicleProseOutputTokens(null, 'abc'), undefined);
     assert.equal(chronicleProseOutputTokens(null, 8192), 8192);
     assert.equal(chronicleProseOutputTokens(null, 999999), 65536);
+    // After a cut-off reply the allowance doubles like Digest recovery; a configured cap is respected.
+    const cut = new Error('Extractor reached its output limit (finish_reason: length).');
+    assert.equal(isChronicleTruncationError(cut), true);
+    assert.equal(isChronicleTruncationError(new Error('summary did not shrink')), false);
+    assert.equal(chronicleProseOutputTokens(cut, 0, 1), 16384);
+    assert.equal(chronicleProseOutputTokens(cut, 0, 2), 32768);
+    assert.equal(chronicleProseOutputTokens(cut, 0, 3), 65536);
+    assert.equal(chronicleProseOutputTokens(cut, 0, 99), 65536);
+    assert.equal(chronicleProseOutputTokens(cut, 4096, 2), 4096);
     const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
     assert.match(html, /id="continuity_chronicle_output_tokens"[^>]*min="0"/);
     const engine = readFileSync(new URL('../extension/engine.js', import.meta.url), 'utf8');
     assert.match(engine, /chronicleOutputTokens: settings\.chronicleOutputTokens/);
-    assert.match(engine, /chronicleProseOutputTokens\(null, settings\.chronicleOutputTokens\)/);
+    assert.match(engine, /chronicleProseOutputTokens\(null, settings\.chronicleOutputTokens, 0\)|chronicleProseOutputTokens\(previousError, settings\.chronicleOutputTokens, truncations\)/);
+    assert.match(engine, /truncations = isChronicleTruncationError\(error\) \? truncations \+ 1 : 0/);
     const jobs = readFileSync(new URL('../plugin/detached-jobs.js', import.meta.url), 'utf8');
-    assert.match(jobs, /chronicleProseOutputTokens\(previousError, job\.hierarchy\?\.settings\?\.chronicleOutputTokens\)/);
+    assert.match(jobs, /chronicleProseOutputTokens\(previousError, job\.hierarchy\?\.settings\?\.chronicleOutputTokens, truncations\)/);
+    assert.match(jobs, /truncations = isChronicleTruncationError\(previousError\) \? truncations \+ 1 : 0/);
     assert.doesNotMatch(jobs, /\? 8192 : 4096/);
 });

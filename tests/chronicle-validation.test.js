@@ -272,7 +272,7 @@ test('detached promotion drains 48 C0 entries with smaller validated groups and 
 
 // Chronicle parents are sent without a wire output cap unless one is configured,
 // like Digest: a cap also covers a reasoning model's thinking.
-for (const scenario of ['truncated output', 'cap not supported', 'provider default kept']) {
+for (const scenario of ['truncated output', 'truncated twice', 'cap not supported', 'provider default kept']) {
     test(`prose-first detached promotion: ${scenario}, without requesting JSON`, async () => {
         const req = { socket: { localPort: 3210 }, headers: {}, user: { directories: { root: scenario } } };
         const original = Array.from({ length: 25 }, (_, i) => ({ ...children[0], id: `c${i}`, from: i, to: i }));
@@ -299,10 +299,11 @@ for (const scenario of ['truncated output', 'cap not supported', 'provider defau
                 assert.deepEqual(request.messages.map(message => message.role), ['user']);
                 const prompt = request.messages[0].content;
                 assert.match(prompt, /Return only the complete chronological narrative/);
-                calls.push([request[capKey], [...prompt.matchAll(/"sequence":\d+/g)].length]);
-                if (calls.length === 1) {
-                    if (scenario === 'cap not supported') return Response.json({ error: { message: 'Unsupported parameter: max_tokens' } }, { status: 400 });
-                    if (scenario === 'truncated output') return Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'Alice reached the' }] } }] });
+                calls.push([request[capKey] ?? request.max_tokens, [...prompt.matchAll(/"sequence":\d+/g)].length]);
+                // A proxy's own limit cuts the first reply, or the first two.
+                if (calls.length === 1 && scenario === 'cap not supported') return Response.json({ error: { message: 'Unsupported parameter: max_tokens' } }, { status: 400 });
+                if (calls.length <= (scenario === 'truncated twice' ? 2 : scenario === 'truncated output' ? 1 : 0)) {
+                    return Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'Alice reached the' }] } }] });
                 }
                 return Response.json({ choices: [{ message: { content: 'Alice reached the city.' } }] });
             },
@@ -312,11 +313,14 @@ for (const scenario of ['truncated output', 'cap not supported', 'provider defau
         const finished = getDetachedJob(req, job.id);
         assert.equal(finished.status, 'complete', finished.error);
         assert.equal(finished.hierarchyError, '');
-        if (scenario === 'truncated output') assert.deepEqual(calls, [[undefined, 10], [undefined, 5]]);
+        // No cap first; each cut-off reply retries with fewer sources and an explicit allowance that doubles.
+        if (scenario === 'truncated output') assert.deepEqual(calls, [[undefined, 10], [16384, 5]]);
+        else if (scenario === 'truncated twice') assert.deepEqual(calls, [[undefined, 10], [16384, 5], [32768, 3]]);
         else if (scenario === 'cap not supported') assert.deepEqual(calls, [[4096, 10], [undefined, 10]]);
         else assert.deepEqual(calls, [[8192, 10]]);
+        const accepted = scenario === 'truncated twice' ? 3 : scenario === 'truncated output' ? 5 : 10;
         assert.deepEqual(world.chronicle.slice(0, 25), original);
-        assert.deepEqual(world.chronicle.at(-1).childIds, original.slice(0, scenario === 'truncated output' ? 5 : 10).map(node => node.id));
+        assert.deepEqual(world.chronicle.at(-1).childIds, original.slice(0, accepted).map(node => node.id));
     });
 }
 

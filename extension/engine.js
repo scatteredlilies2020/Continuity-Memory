@@ -45,7 +45,7 @@ import { compileRollingStorySnapshot } from './story-snapshot.js?v=0.15.0-testin
 import { planStoryMutationRecovery } from './story-checkpoints.js?v=0.15.0-testing.30';
 import { DIRECT_PROFILE_ID } from './direct-profile.js?v=0.15.0-testing.30';
 import { nextChroniclePromotion, chronicleCompressionGuide, validateChronicleCompression, chronicleSize } from './chronicle.js';
-import { chronicleOutputBudgetRejected, chronicleProseOutputTokens, chronicleProseRetryFeedback, chronicleRetrySources, retryChroniclePromotion } from './chronicle-retry.js?pending-recovery=1&failure-reason=1&adaptive=1&prose-promotion=1';
+import { chronicleOutputBudgetRejected, chronicleProseOutputTokens, chronicleProseRetryFeedback, chronicleRetrySources, isChronicleTruncationError, retryChroniclePromotion } from './chronicle-retry.js?pending-recovery=1&failure-reason=1&adaptive=1&prose-promotion=1';
 import { retryConnection } from './connection-retry.js?pending-recovery=1';
 import { randomUuid } from './uuid.js';
 import { RECHECK_PROMPT, RECHECK_SCHEMA, recheckSourceSignature, runContinuityRecheck, applyContinuityRecheck } from './continuity-recheck.js';
@@ -1508,7 +1508,7 @@ function detachedChronicleStatus(completed) {
         : { arcStatus: `Recursive Chronicle complete: ${completed.chronicle || 0} parent node(s) created.`, arcError: '', chronicleBlocked: false, chronicleDeferred: false };
 }
 
-async function generateChroniclePromotion(nodes, previousError = null, sourceRepair = false) {
+async function generateChroniclePromotion(nodes, previousError = null, sourceRepair = false, truncations = 0) {
     const settings = getSettings();
     const profileId = settings.arcProfileId || settings.memoryProfileId;
     const directKind = settings.arcProfileId === DIRECT_PROFILE_ID ? 'summary' : 'extraction';
@@ -1523,7 +1523,7 @@ async function generateChroniclePromotion(nodes, previousError = null, sourceRep
         tokens, profileId, directKind, prompt, thinkingMode, true, false));
     let raw;
     try {
-        raw = await request(chronicleProseOutputTokens(previousError, settings.chronicleOutputTokens));
+        raw = await request(chronicleProseOutputTokens(previousError, settings.chronicleOutputTokens, truncations));
     } catch (error) {
         if (!chronicleOutputBudgetRejected(error)) throw error;
         raw = await request(null);
@@ -1575,10 +1575,12 @@ async function generateChronicleWithRetry(nodes, epoch, sourceRepair = false) {
     const unsubscribe = onRuntimeChange(inspect);
     inspect(runtime);
     let result;
+    let truncations = 0;
     try {
         result = await retryChroniclePromotion(async (error, corrections) => {
+            truncations = isChronicleTruncationError(error) ? truncations + 1 : 0;
             const sources = sourceRepair ? nodes : chronicleRetrySources(nodes, corrections);
-            return { result: await generateChroniclePromotion(sources, error, sourceRepair), nodes: sources };
+            return { result: await generateChroniclePromotion(sources, error, sourceRepair, truncations), nodes: sources };
         }, {
             signal: controller.signal,
             onRetry: (_error, delay, failures) => updateRuntime({

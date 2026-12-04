@@ -10,9 +10,20 @@ export function chronicleProseRetryFeedback(error) {
 // cut the visible prose off before it completed on routes that count it.
 // The compression target in the prompt stays the soft goal. `undefined` means
 // provider-managed; both request paths then behave exactly as Digest does.
-export function chronicleProseOutputTokens(_previousError = null, configured = 0) {
+export function chronicleProseOutputTokens(_previousError = null, configured = 0, truncations = 0) {
     const value = Math.floor(Number(configured));
-    return Number.isFinite(value) && value > 0 ? Math.min(65536, value) : undefined;
+    if (Number.isFinite(value) && value > 0) return Math.min(65536, value);
+    // A proxy may apply a small default of its own, or count thinking inside
+    // the limit. After a reply is cut off, ask for an explicit allowance that
+    // doubles like Digest recovery, so the next attempt can finish.
+    const cuts = Math.max(0, Math.min(3, Math.floor(Number(truncations) || 0)));
+    return cuts === 0 ? undefined : Math.min(65536, 16384 * 2 ** (cuts - 1));
+}
+
+// A reply that stopped at an output limit; the same evidence
+// chronicleFailureReason reports.
+export function isChronicleTruncationError(error) {
+    return Boolean(error) && /output limit|output (?:was |is )?(?:truncated|incomplete)/iu.test(errorChainText(error));
 }
 
 export function chronicleOutputBudgetRejected(error) {

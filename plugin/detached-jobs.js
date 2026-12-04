@@ -18,7 +18,7 @@ import { CHRONICLE_ENTRY_RULE, renderPromptTemplate } from '../extension/prompts
 import { sanitizeReconciliationMetadata } from '../extension/reconciliation-policy.js';
 import { isMandatoryThinkingError, isThinkingControlError } from '../extension/thinking-policy.js';
 import { nextChroniclePromotion, chronicleCompressionGuide, validateChronicleCompression } from '../extension/chronicle.js';
-import { chronicleOutputBudgetRejected, chronicleProseOutputTokens, chronicleProseRetryFeedback, chronicleRetryFeedback, chronicleRetrySources, retryChroniclePromotion } from '../extension/chronicle-retry.js';
+import { chronicleOutputBudgetRejected, chronicleProseOutputTokens, chronicleProseRetryFeedback, chronicleRetryFeedback, chronicleRetrySources, isChronicleTruncationError, retryChroniclePromotion } from '../extension/chronicle-retry.js';
 import { outputTokenPayload } from '../extension/model-compatibility.js';
 import { retryConnection } from '../extension/connection-retry.js';
 import { EXTRACTION_VERSION } from '../extension/coverage.js';
@@ -232,7 +232,7 @@ function reviewChronicleProvenance(job, result, records) {
 // JSON schema when no cap is configured; only the output keys are left alone.
 const TEMPLATE_OUTPUT_TOKENS = Symbol('template-output-tokens');
 
-async function requestHierarchy(job, layer, records, label, previousError = null) {
+async function requestHierarchy(job, layer, records, label, previousError = null, truncations = 0) {
     if (layer.outputMode === 'prose-v1') {
         const task = renderPromptTemplate(layer.taskTemplate, {
             nodes: formatChronicleNodes(records), format: CHRONICLE_PROSE_FORMAT, schema: CHRONICLE_PROSE_FORMAT,
@@ -242,7 +242,7 @@ async function requestHierarchy(job, layer, records, label, previousError = null
             tokens === undefined ? TEMPLATE_OUTPUT_TOKENS : tokens);
         let raw;
         try {
-            raw = await request(chronicleProseOutputTokens(previousError, job.hierarchy?.settings?.chronicleOutputTokens));
+            raw = await request(chronicleProseOutputTokens(previousError, job.hierarchy?.settings?.chronicleOutputTokens, truncations));
         } catch (error) {
             if (!chronicleOutputBudgetRejected(error)) throw error;
             raw = await request(null);
@@ -291,8 +291,10 @@ async function runHierarchy(job) {
     if (plan?.chronicle) {
         job.phase = 'chronicle';
         const recoveredGroupSizes = new Map();
+        let truncations = 0;
         while (!job.cancelled) {
             const pending = await retryChroniclePromotion(async (previousError, corrections) => {
+                truncations = isChronicleTruncationError(previousError) ? truncations + 1 : 0;
                 const world = await job.loadWorld();
                 const candidates = nextChroniclePromotion(world, plan.settings);
                 if (!candidates) return false;
@@ -301,7 +303,7 @@ async function runHierarchy(job) {
                 const sources = priorSize ? candidates.slice(0, priorSize) : candidates;
                 const nodes = chronicleRetrySources(sources, corrections);
                 job.validation = `Promoting ${nodes.length} Chronicle C${nodes[0].level} nodes into C${destination}…`;
-                const result = await requestHierarchy(job, plan.chronicle, nodes, `C${destination}`, previousError);
+                const result = await requestHierarchy(job, plan.chronicle, nodes, `C${destination}`, previousError, truncations);
                 if (job.cancelled) throw new Error('Detached processing was cancelled.');
                 if (await saveChronicleResult(job, result, nodes)) {
                     job.chronicle++;
