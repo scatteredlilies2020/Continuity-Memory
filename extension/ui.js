@@ -1739,6 +1739,7 @@ export function renderRuntime(refreshSettings = true) {
         $('#continuity_chronicle_fan_in').val(settings.chroniclePromotionSize);
         $('#continuity_chronicle_token_target').val(chronicleTokenTarget(settings));
         $('#continuity_chronicle_context_share').val(chronicleContextShare(settings));
+        $('#continuity_chronicle_source_tokens').val(Math.max(0, Math.round(Number(settings.chronicleSourceTokens) || 0)));
         $('#continuity_thinking').val(settings.thinkingMode);
         $('#continuity_retrieval_thinking').val(settings.retrievalThinkingMode);
         setControlValue('#continuity_retrieval_prompt', settings.retrievalSystemPrompt);
@@ -2566,6 +2567,7 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
     setSetting('#continuity_chronicle_capacity', 'chronicleLayerCapacity', value => Math.min(100, Math.max(8, Number(value) || 24)), scheduleChronicleMaintenance);
     setSetting('#continuity_chronicle_token_target', 'chronicleTokenTarget', value => chronicleTokenTarget({ chronicleTokenTarget: value }), scheduleChronicleMaintenance);
     setSetting('#continuity_chronicle_context_share', 'chronicleContextShare', value => chronicleContextShare({ chronicleContextShare: value }), scheduleChronicleMaintenance);
+    setSetting('#continuity_chronicle_source_tokens', 'chronicleSourceTokens', value => Math.min(200000, Math.max(0, Math.round(Number(value) || 0))), scheduleChronicleMaintenance);
     setSetting('#continuity_chronicle_fan_in', 'chroniclePromotionSize', value => {
         const capacity = Math.min(100, Math.max(8, Number(getSettings().chronicleLayerCapacity) || 24));
         return Math.min(capacity, Math.max(3, Number(value) || 10));

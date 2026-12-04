@@ -438,7 +438,7 @@
                     <div class="continuity-grid two">
                         <label>Child nodes per promotion
                             <input id="continuity_chronicle_fan_in" class="text_pole" type="number" min="3" max="100" step="1">
-                            <small>default 10; one promotion call covers this many same-layer nodes</small>
+                            <small>default 10; the most nodes one promotion covers. Fewer are taken when they would exceed the source budget.</small>
                         </label>
                         <label>Story compression planning target
                             <input id="continuity_chronicle_token_target" class="text_pole" type="number" min="1000" max="64000" step="500">
@@ -446,6 +446,10 @@
                         </label>
                     </div>
                     <div class="continuity-grid two">
+                        <label>Source budget per promotion
+                            <input id="continuity_chronicle_source_tokens" class="text_pole" type="number" min="0" max="200000" step="500">
+                            <small>0 (default) derives it from the compression planning target: one promotion sends only as much source text as can become one target-sized parent, so large summaries are promoted a few at a time instead of in a fixed count. Set a token value to override.</small>
+                        </label>
                         <label>Maximum share of context
                             <input id="continuity_chronicle_context_share" class="text_pole" type="number" min="10" max="60" step="5">
                             <small>Default 30%. When the injected Chronicle exceeds this percentage of the context size, the oldest group of the highest layer is promoted even below node capacity, so the Chronicle always shrinks to fit. Higher keeps more detail but leaves less room for raw chat.</small>

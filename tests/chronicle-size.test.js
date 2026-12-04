@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { activeChronicleNodes, addChroniclePromotion, chronicleAllowance, chronicleCompressionGuide, chronicleContextShare, chronicleSize, chronicleTokenBudget, chronicleTokenTarget, nextChroniclePromotion, renderChronicleFrontier, validateChronicleCompression } from '../extension/chronicle.js';
+import { activeChronicleNodes, addChroniclePromotion, chronicleAllowance, chronicleCompressionGuide, chronicleContextShare, chronicleSize, chronicleSourceBudget, chronicleTokenBudget, chronicleTokenTarget, nextChroniclePromotion, renderChronicleFrontier, validateChronicleCompression } from '../extension/chronicle.js';
 import { chronicleRetrySources, retryChroniclePromotion } from '../extension/chronicle-retry.js';
 import { buildMemoryPrompt } from '../extension/retrieval.js';
 
@@ -42,8 +42,9 @@ test('59 C0 entries retain a full recent tail without premature C2 or C3', () =>
     const world = { chronicle: Array.from({ length: 59 }, (_, i) => node('entry-' + i, 0, i * 8)) };
     for (let children; (children = nextChroniclePromotion(world));) addChroniclePromotion(world, {summary:'Compact history.'}, children);
     const frontier = activeChronicleNodes(world, 'chat');
-    assert.equal(frontier.filter(n => n.level === 0).length, 19);
-    assert.equal(frontier.filter(n => n.level === 1).length, 4);
+    // These nodes are about 920 tokens each, so seven fit one request; five promotions bring 59 down to the capacity of 24.
+    assert.equal(frontier.filter(n => n.level === 0).length, 24);
+    assert.equal(frontier.filter(n => n.level === 1).length, 5);
     assert.equal(world.chronicle.some(n => n.level > 1), false);
     assert.equal(world.chronicle.filter(n => n.level === 0).length, 59);
 });
@@ -54,9 +55,10 @@ test('every layer promotes only its oldest group on overflow, including above C2
         assert.equal(nextChroniclePromotion(world),null);
         world.chronicle.push(node('overflow',level,192));
         const children=nextChroniclePromotion(world);
-        assert.deepEqual(children.map(n=>n.id),Array.from({length:10},(_,i)=>'n'+i));
+        // Seven of these 920-token nodes fit the automatic source budget.
+        assert.deepEqual(children.map(n=>n.id),Array.from({length:7},(_,i)=>'n'+i));
         addChroniclePromotion(world,{summary:'Compact.'},children);
-        assert.equal(activeChronicleNodes(world,'chat').filter(n=>n.level===level).length,15);
+        assert.equal(activeChronicleNodes(world,'chat').filter(n=>n.level===level).length,18);
         assert.equal(nextChroniclePromotion(world),null);
     }
 });
@@ -117,12 +119,13 @@ test('size pressure promotes oldest and highest first below capacity so the fron
     assert.equal(world.chronicle.length, 35 + levels.length);
 });
 
-test('size pressure never promotes a layer of fewer than three nodes or mixes chats', () => {
+test('size pressure never promotes a lone node or mixes chats, and takes the smallest sufficient group', () => {
     const settings = { contextSize: 4000 };
     const ladder = { chronicle: [node('a', 2, 0), node('b', 1, 40), node('c', 0, 60)] };
     assert.equal(nextChroniclePromotion(ladder, settings), null);
     const world = { chronicle: [node('x', 0, 0, 'other'), node('y', 0, 10, 'other'), node('z', 0, 20, 'other'), node('solo', 1, 0)] };
-    assert.deepEqual(nextChroniclePromotion(world, settings).map(n => n.id), ['x', 'y', 'z']);
+    // 2767 tokens against a 1500 budget: two of the three cover the overshoot.
+    assert.deepEqual(nextChroniclePromotion(world, settings).map(n => n.id), ['x', 'y']);
 });
 
 test('the app supplies its context size to every promotion check', () => {
@@ -206,4 +209,52 @@ test('three stalls in a row shrink the promotion group instead of repeating the 
         return true;
     }, { wait: async () => {} });
     assert.deepEqual(twice, [10, 10, 10]);
+});
+
+test('a promotion is sized by source text, not a fixed count', () => {
+    const world = { chronicle: Array.from({ length: 30 }, (_, i) => node('n' + i, 1, i * 8)) };
+    const ids = settings => nextChroniclePromotion(world, settings).map(n => n.id);
+    // Automatic: derived from the adjustable compression target.
+    assert.equal(chronicleSourceBudget({}), 6666);
+    assert.equal(ids({}).length, 7);
+    // The configured promotion size is still the ceiling.
+    assert.deepEqual(ids({ chroniclePromotionSize: 5 }), ['n0', 'n1', 'n2', 'n3', 'n4']);
+    // A small budget takes the minimum of two, never one.
+    assert.deepEqual(ids({ chronicleSourceTokens: 500 }), ['n0', 'n1']);
+    // A smaller compression target means a smaller budget, so fewer nodes per promotion.
+    assert.deepEqual(ids({ chronicleTokenTarget: 1000 }), ['n0', 'n1']);
+    assert.equal(chronicleSourceBudget({ chronicleTokenTarget: 1000 }), 833);
+    // A large explicit budget is still capped by the configured promotion size.
+    assert.deepEqual(ids({ chronicleSourceTokens: 20000 }), Array.from({ length: 10 }, (_, i) => 'n' + i));
+    // Capacity overflow uses the same sizing.
+    const tiny = { chronicle: Array.from({ length: 25 }, (_, i) => ({ id: 't' + i, level: 0, from: i, to: i, chatKey: 'chat', childIds: [], text: 'Short entry ' + i })) };
+    assert.equal(nextChroniclePromotion(tiny, {}).length, 10);
+});
+
+test('size pressure compresses only as much as the overshoot needs', () => {
+    const settings = { contextSize: 10000 };
+    const world = { chronicle: ['a', 'b', 'c', 'd'].map((id, i) => node(id, 0, i * 8)) };
+    // 3690 tokens against a 3000 budget: two of the four cover the overshoot.
+    assert.deepEqual(nextChroniclePromotion(world, settings).map(n => n.id), ['a', 'b']);
+    addChroniclePromotion(world, { summary: 'Compact history.' }, nextChroniclePromotion(world, settings));
+    assert.equal(nextChroniclePromotion(world, settings), null);
+    assert.equal(activeChronicleNodes(world, 'chat').filter(n => n.level === 0).length, 2);
+});
+
+test('a layer whose nodes are too small to help is skipped instead of building a pointless level', () => {
+    const settings = { contextSize: 4000 };
+    // Two tiny top-level nodes and four large Digests: the gap can only be closed by the Digests.
+    const tiny = (id, level) => ({ id, level, from: 0, to: 9, chatKey: 'chat', childIds: [], text: 'Brief.' });
+    const world = { chronicle: [tiny('top-a', 2), tiny('top-b', 2), ...['a', 'b', 'c', 'd'].map((id, i) => node(id, 0, i * 8))] };
+    assert.equal(nextChroniclePromotion(world, settings)[0].level, 0);
+});
+
+test('the source budget setting reaches the panel, the server job plan and the promotion check', () => {
+    const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
+    assert.match(html, /id="continuity_chronicle_source_tokens"[^>]*min="0"/);
+    const engine = readFileSync(new URL('../extension/engine.js', import.meta.url), 'utf8');
+    assert.match(engine, /chronicleSourceTokens: settings\.chronicleSourceTokens/);
+    const ui = readFileSync(new URL('../extension/ui.js', import.meta.url), 'utf8');
+    assert.match(ui, /setSetting\('#continuity_chronicle_source_tokens', 'chronicleSourceTokens'/);
+    assert.match(ui, /#continuity_chronicle_source_tokens'\)\.val\(/);
 });

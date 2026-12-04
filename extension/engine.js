@@ -912,6 +912,7 @@ function prepareDetachedHierarchyPlan() {
                 chronicleTokenTarget: settings.chronicleTokenTarget,
                 contextSize: getContext().maxContext,
                 chronicleContextShare: settings.chronicleContextShare,
+                chronicleSourceTokens: settings.chronicleSourceTokens,
             },
             chronicle,
         };

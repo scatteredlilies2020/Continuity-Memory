@@ -33,7 +33,7 @@ export function validateChronicleCompression(result, children) {
 
 export function chronicleCompressionGuide(nodes, settings = {}) {
     const source = chronicleSize(nodes);
-    const target = Math.max(128, Math.min(2000, Math.floor(chronicleTokenTarget(settings) / 4), Math.ceil(source * 0.30)));
+    const target = Math.max(128, Math.min(2000, Math.floor(chronicleTokenTarget(settings) / 4), Math.ceil(source * CHRONICLE_COMPRESSION_RATIO)));
     return `Compression planning target: approximately ${target} tokens TOTAL across all parent prose fields (source approximately ${source} tokens). Aim for about 30% of the source size or less. This is a soft target, not a wire output limit: finish complete sentences and retain consequential causes, outcomes, attribution, conditions, and who knows what. Merge repeated developments, omit incidental detail, and do not repeat the summary in turningPoints, closingState, or other fields. Original children remain stored for detailed retrieval. Never invent, truncate, or erase a critical knowledge boundary to meet the target.`;
 }
 
@@ -234,9 +234,40 @@ export function chronicleTokenBudget(settings = {}) {
     return Math.max(1500, Math.floor(Math.max(4000, size) * chronicleContextShare(settings) / 100));
 }
 
+// A parent is planned at roughly this share of its sources. It is the same
+// ratio the compression guide gives the summarizer.
+export const CHRONICLE_COMPRESSION_RATIO = 0.30;
+
+// How much source text one promotion sends. By default it follows the
+// adjustable Story compression target: enough source to become one
+// target-sized parent, so the parent fits the model's normal output allowance
+// instead of being cut off and retried. A configured value overrides it.
+export function chronicleSourceBudget(settings = {}) {
+    const configured = Number(settings.chronicleSourceTokens);
+    if (Number.isFinite(configured) && configured > 0) return Math.max(500, Math.round(configured));
+    const parentTarget = Math.min(2000, Math.floor(chronicleTokenTarget(settings) / 4));
+    return Math.max(500, Math.floor(parentTarget / CHRONICLE_COMPRESSION_RATIO));
+}
+
+// The oldest nodes that together fit a source budget. A parent needs at least
+// two sources, so two are always taken even when they exceed the budget.
+function fittingGroup(nodes, budget, fanIn) {
+    let count = 0;
+    let tokens = 0;
+    for (const node of nodes) {
+        if (count >= fanIn) break;
+        const size = chronicleSize([node]);
+        if (count >= 2 && tokens + size > budget) break;
+        count++;
+        tokens += size;
+    }
+    return { nodes: nodes.slice(0, count), tokens };
+}
+
 export function nextChroniclePromotion(world, settings = {}) {
     const capacity = Math.max(8, Math.min(100, Math.round(Number(settings.chronicleLayerCapacity) || DEFAULT_CHRONICLE_CAPACITY)));
     const fanIn = Math.max(3, Math.min(capacity, Math.round(Number(settings.chroniclePromotionSize) || DEFAULT_CHRONICLE_FAN_IN)));
+    const sourceBudget = chronicleSourceBudget(settings);
     const budget = chronicleTokenBudget(settings);
     const chatKeys = unique((world?.chronicle || []).map(item => item.chatKey)).sort();
     for (const chatKey of chatKeys) {
@@ -244,19 +275,37 @@ export function nextChroniclePromotion(world, settings = {}) {
         const levels = [...new Set(frontier.map(item => Number(item.level) || 0))].sort((a, b) => a - b);
         for (const level of levels) {
             const sameLevel = frontier.filter(item => Number(item.level) === level);
+            // On overflow, promote as many of the oldest nodes as fit one request.
             if (sameLevel.length <= capacity) continue;
-            return sameLevel.slice(0, fanIn);
+            return fittingGroup(sameLevel, sourceBudget, fanIn).nodes;
         }
         // The Chronicle must always fit its share of the context. When the
-        // rendered frontier is too large, promote the oldest group of the
-        // highest layer that can still form a parent, even below capacity:
-        // older parents compress before any recent Digest is folded in.
-        if (budget === null || frontier.length < 3 || chronicleSize(frontier) <= budget) continue;
+        // rendered frontier is too large, promote from the highest layer that
+        // can still form a parent, even below capacity: older parents compress
+        // before any recent Digest is folded in.
+        if (budget === null || frontier.length < 2 || chronicleSize(frontier) <= budget) continue;
+        const overshoot = chronicleSize(frontier) - budget;
+        // Compress only as much as the overshoot needs: the smallest group
+        // whose expected saving covers it keeps the most detail. Layers are
+        // checked from the top so older parents compress before recent Digests.
+        let fallback = null;
         for (const level of levels.slice().reverse()) {
             const sameLevel = frontier.filter(item => Number(item.level) === level);
-            if (sameLevel.length < 3) continue;
-            return sameLevel.slice(0, Math.min(fanIn, sameLevel.length));
+            if (sameLevel.length < 2) continue;
+            const largest = fittingGroup(sameLevel, sourceBudget, fanIn);
+            const saving = count => Math.floor(fittingGroup(sameLevel, Infinity, count).tokens * (1 - CHRONICLE_COMPRESSION_RATIO));
+            for (let count = 2; count <= largest.nodes.length; count++) {
+                if (saving(count) >= overshoot) return sameLevel.slice(0, count);
+            }
+            // A lower layer replaces the fallback only when it saves clearly
+            // more: older history compresses before more recent Digests.
+            if (!fallback || saving(largest.nodes.length) > fallback.saving * 1.5) {
+                fallback = { nodes: largest.nodes, saving: saving(largest.nodes.length) };
+            }
         }
+        // No single promotion can close the gap: take the step that saves the
+        // most, unless it would save too little to be worth a request.
+        if (fallback && fallback.saving >= Math.max(200, Math.ceil(overshoot * 0.05))) return fallback.nodes;
     }
     return null;
 }
