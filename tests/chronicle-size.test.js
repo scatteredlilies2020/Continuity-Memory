@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { activeChronicleNodes, addChroniclePromotion, chronicleAllowance, chronicleCompressionGuide, chronicleContextShare, chronicleSize, chronicleTokenBudget, chronicleTokenTarget, nextChroniclePromotion, renderChronicleFrontier, validateChronicleCompression } from '../extension/chronicle.js';
-import { retryChroniclePromotion } from '../extension/chronicle-retry.js';
+import { chronicleRetrySources, retryChroniclePromotion } from '../extension/chronicle-retry.js';
 import { buildMemoryPrompt } from '../extension/retrieval.js';
 
 const node = (id, level, from, chatKey = 'chat') => ({ id, level, from, to: from + 9, chatKey, childIds: [], text: `${id} ${'Consequential history. '.repeat(160)}` });
@@ -95,7 +95,7 @@ test('shared compression guidance targets all fields without imposing truncation
 test('size pressure promotes oldest and highest first below capacity so the frontier always fits its context share', () => {
     const settings = { contextSize: 50000 };
     const budget = chronicleTokenBudget(settings);
-    assert.equal(budget, 12500);
+    assert.equal(budget, 15000);
     assert.equal(chronicleTokenBudget({}), null);
     // Fifteen C1 and twenty C0 nodes: no layer overflows, but the frontier is far too large.
     const world = { chronicle: [
@@ -134,11 +134,12 @@ test('the app supplies its context size to every promotion check', () => {
 });
 
 test('the context share is an adjustable percentage with safe bounds and a default', () => {
-    assert.equal(chronicleContextShare({}), 25);
+    assert.equal(chronicleContextShare({}), 30);
     assert.equal(chronicleTokenBudget({ contextSize: 50000, chronicleContextShare: 40 }), 20000);
     assert.equal(chronicleTokenBudget({ contextSize: 50000, chronicleContextShare: 1 }), 5000);
     assert.equal(chronicleTokenBudget({ contextSize: 50000, chronicleContextShare: 500 }), 30000);
-    assert.equal(chronicleTokenBudget({ contextSize: 50000, chronicleContextShare: 'abc' }), 12500);
+    assert.equal(chronicleTokenBudget({ contextSize: 50000, chronicleContextShare: 'abc' }), 15000);
+    assert.equal(chronicleTokenBudget({ contextSize: 60000 }), 18000);
     assert.equal(chronicleTokenBudget({ chronicleContextShare: 40 }), null);
     const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
     assert.match(html, /id="continuity_chronicle_context_share"[^>]*min="10" max="60"/);
@@ -174,4 +175,35 @@ test('the reply never waits for room: memory yields to unsummarized messages and
     assert.match(source, /reduceChatContext\(previewChat, context\.maxContext, null, 'normal', \{ allowBlock: false \}\)/);
     const readiness = readFileSync(new URL('../extension/generation-readiness.js', import.meta.url), 'utf8');
     assert.doesNotMatch(readiness, /fits/);
+});
+
+test('a repeated stall shrinks the promotion group instead of repeating the same timeout', async () => {
+    const children = Array.from({ length: 10 }, (_, i) => node('n' + i, 1, i * 10));
+    const stall = Object.assign(new Error('Detached API request timed out waiting for progress.'), { status: 504 });
+    const groups = [];
+    const result = await retryChroniclePromotion(async (_previous, corrections) => {
+        const sources = chronicleRetrySources(children, corrections);
+        groups.push(sources.length);
+        if (groups.length < 3) throw stall;
+        return sources.map(node => node.id);
+    }, { wait: async () => {} });
+    assert.deepEqual(groups, [10, 10, 5]);
+    assert.deepEqual(result, ['n0', 'n1', 'n2', 'n3', 'n4']);
+    // A rate limit is an outage, not a stall: the group stays whole.
+    const limited = Object.assign(new Error('429 Too Many Requests'), { status: 429 });
+    const sizes = [];
+    await retryChroniclePromotion(async (_previous, corrections) => {
+        sizes.push(chronicleRetrySources(children, corrections).length);
+        if (sizes.length < 3) throw limited;
+        return true;
+    }, { wait: async () => {} });
+    assert.deepEqual(sizes, [10, 10, 10]);
+    // One stall followed by a real answer never shrinks anything.
+    const once = [];
+    await retryChroniclePromotion(async (_previous, corrections) => {
+        once.push(chronicleRetrySources(children, corrections).length);
+        if (once.length === 1) throw stall;
+        return true;
+    }, { wait: async () => {} });
+    assert.deepEqual(once, [10, 10]);
 });

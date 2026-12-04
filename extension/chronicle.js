@@ -219,7 +219,7 @@ export function chronicleAllowance(world, chatKey, include = () => true, tokenLi
     return allowed;
 }
 
-export const DEFAULT_CHRONICLE_CONTEXT_SHARE = 25;
+export const DEFAULT_CHRONICLE_CONTEXT_SHARE = 30;
 
 export function chronicleContextShare(settings = {}) {
     return Math.min(60, Math.max(10, Math.round(Number(settings.chronicleContextShare) || DEFAULT_CHRONICLE_CONTEXT_SHARE)));

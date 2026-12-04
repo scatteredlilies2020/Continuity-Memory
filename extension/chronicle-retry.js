@@ -67,6 +67,12 @@ export function chronicleRetrySources(nodes, corrections = 0) {
     return nodes.slice(0, Math.max(3, Math.ceil(nodes.length / (2 ** corrections))));
 }
 
+// A transport-level stall: the route produced no output before the idle
+// timeout. Distinct from an outage, which must not shrink the group.
+export function isStalledChronicleRequest(error) {
+    return isTransientApiError(error) && /timed? ?out|timeout|stall|no progress/iu.test(errorChainText(error));
+}
+
 export async function retryChroniclePromotion(attempt, {
     signal,
     wait = delay => waitForChronicleRetry(delay, signal),
@@ -77,6 +83,7 @@ export async function retryChroniclePromotion(attempt, {
 } = {}) {
     let previousError = null;
     let corrections = 0;
+    let stalls = 0;
     for (let failures = 0; ; failures++) {
         signal?.throwIfAborted();
         try {
@@ -86,6 +93,13 @@ export async function retryChroniclePromotion(attempt, {
         } catch (error) {
             signal?.throwIfAborted();
             if (!isRetryableChronicleError(error)) throw error;
+            // A request that stalls before producing any output is retried as
+            // is once. A repeated stall means the request is too large for this
+            // route: shrink the group like any other correction instead of
+            // repeating the same timeout forever.
+            if (isStalledChronicleRequest(error)) stalls++;
+            else stalls = 0;
+            if (stalls >= 2 && corrections < maxCorrections) corrections++;
             // Outages can recover without user intervention. A completed but
             // invalid response gets a small correction allowance, not a loop.
             if (!isTransientApiError(error) && error.status !== 409 && ++corrections > maxCorrections) {
