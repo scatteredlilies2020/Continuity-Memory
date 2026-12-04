@@ -270,45 +270,53 @@ test('detached promotion drains 48 C0 entries with smaller validated groups and 
     assert.equal(activeChronicleNodes(world, 'chat').filter(node => node.level === 0).length, 24);
 });
 
-for (const [scenario, cap] of [['truncated output', 'max_completion_tokens'], ['cap not supported', 'max_tokens']]) {
-    test(`prose-first detached promotion recovers ${scenario} without requesting JSON`, async () => {
+// Chronicle parents are sent without a wire output cap unless one is configured,
+// like Digest: a cap also covers a reasoning model's thinking.
+for (const scenario of ['truncated output', 'cap not supported', 'provider default kept']) {
+    test(`prose-first detached promotion: ${scenario}, without requesting JSON`, async () => {
         const req = { socket: { localPort: 3210 }, headers: {}, user: { directories: { root: scenario } } };
         const original = Array.from({ length: 25 }, (_, i) => ({ ...children[0], id: `c${i}`, from: i, to: i }));
         let world = { id: 'world', chronicle: structuredClone(original) };
         const placeholder = '__CHRONICLE_PROMPT__';
         const calls = [];
+        // A configured cap for the rejected route, a provider default (8192) for the
+        // third scenario, and nothing at all for a plain automatic request.
+        const template = { model: 'test', json_schema: { name: 'legacy' }, response_format: { type: 'json_object' },
+            messages: [{ role: 'user', content: placeholder }, { role: 'assistant', content: '{' }] };
+        const capKey = scenario === 'cap not supported' ? 'max_tokens' : 'max_completion_tokens';
+        if (scenario === 'cap not supported') template[capKey] = 4096;
+        if (scenario === 'provider default kept') template[capKey] = 8192;
         const { job } = createDetachedJob(req, { worldId: 'world', chatKey: 'chat', reason: 'chronicle', tasks: [], hierarchy: {
-            settings: { chronicleLayerCapacity: 24, chroniclePromotionSize: 10 }, chronicle: {
-                request: { model: 'test', [cap]: 1024, json_schema: { name: 'legacy' }, response_format: { type: 'json_object' },
-                    messages: [{ role: 'user', content: placeholder }, { role: 'assistant', content: '{' }] }, placeholder,
-                taskTemplate: '{{format}}\n{{nodes}}', valueKey: 'nodes', outputMode: 'prose-v1',
-            },
+            settings: { chronicleLayerCapacity: 24, chroniclePromotionSize: 10, chronicleOutputTokens: scenario === 'cap not supported' ? 4096 : 0 },
+            chronicle: { request: template, placeholder, taskTemplate: '{{format}}\n{{nodes}}', valueKey: 'nodes', outputMode: 'prose-v1' },
         } }, { loadWorld: async () => structuredClone(world), saveWorld: async (_, next) => { world = structuredClone(next); } }, {
             retryDelayMs: 1, maxRetryDelayMs: 1, maxNetworkAttempts: 2,
             fetchImpl: async (_, options) => {
                 const request = JSON.parse(options.body);
+                // The prose format always replaces the template's JSON request.
                 assert.equal(request.json_schema, undefined);
                 assert.equal(request.response_format, undefined);
                 assert.deepEqual(request.messages.map(message => message.role), ['user']);
                 const prompt = request.messages[0].content;
                 assert.match(prompt, /Return only the complete chronological narrative/);
-                calls.push([request[cap], [...prompt.matchAll(/"sequence":\d+/g)].length]);
+                calls.push([request[capKey], [...prompt.matchAll(/"sequence":\d+/g)].length]);
                 if (calls.length === 1) {
                     if (scenario === 'cap not supported') return Response.json({ error: { message: 'Unsupported parameter: max_tokens' } }, { status: 400 });
-                    return Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'Alice reached the' }] } }] });
+                    if (scenario === 'truncated output') return Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: 'Alice reached the' }] } }] });
                 }
                 return Response.json({ choices: [{ message: { content: 'Alice reached the city.' } }] });
             },
         });
         const deadline = Date.now() + 5000;
         while (['queued', 'processing'].includes(getDetachedJob(req, job.id).status) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
-        const recoveredCount = scenario === 'cap not supported' ? 10 : 5;
         const finished = getDetachedJob(req, job.id);
         assert.equal(finished.status, 'complete', finished.error);
         assert.equal(finished.hierarchyError, '');
-        assert.deepEqual(calls, [[4096, 10], [scenario === 'cap not supported' ? undefined : 8192, recoveredCount]]);
+        if (scenario === 'truncated output') assert.deepEqual(calls, [[undefined, 10], [undefined, 5]]);
+        else if (scenario === 'cap not supported') assert.deepEqual(calls, [[4096, 10], [undefined, 10]]);
+        else assert.deepEqual(calls, [[8192, 10]]);
         assert.deepEqual(world.chronicle.slice(0, 25), original);
-        assert.deepEqual(world.chronicle.at(-1).childIds, original.slice(0, recoveredCount).map(node => node.id));
+        assert.deepEqual(world.chronicle.at(-1).childIds, original.slice(0, scenario === 'truncated output' ? 5 : 10).map(node => node.id));
     });
 }
 

@@ -886,7 +886,7 @@ function prepareDetachedChronicleLayer() {
         fallbackPrompt: placeholder,
         systemPrompt: chronicleProseSystem(settings),
         usesStructuredSchema: false,
-        responseTokens: chronicleProseOutputTokens(),
+        responseTokens: chronicleProseOutputTokens(null, settings.chronicleOutputTokens),
     }, { jsonSchema: null, layer: 'chronicle', profileId, directKind, thinkingMode, usePrefill: false });
     if (!requests) return null;
     return {
@@ -913,6 +913,7 @@ function prepareDetachedHierarchyPlan() {
                 contextSize: getContext().maxContext,
                 chronicleContextShare: settings.chronicleContextShare,
                 chronicleSourceTokens: settings.chronicleSourceTokens,
+                chronicleOutputTokens: settings.chronicleOutputTokens,
             },
             chronicle,
         };
@@ -1522,7 +1523,7 @@ async function generateChroniclePromotion(nodes, previousError = null, sourceRep
         tokens, profileId, directKind, prompt, thinkingMode, true, false));
     let raw;
     try {
-        raw = await request(chronicleProseOutputTokens(previousError));
+        raw = await request(chronicleProseOutputTokens(previousError, settings.chronicleOutputTokens));
     } catch (error) {
         if (!chronicleOutputBudgetRejected(error)) throw error;
         raw = await request(null);

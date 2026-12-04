@@ -450,6 +450,10 @@
                             <input id="continuity_chronicle_source_tokens" class="text_pole" type="number" min="0" max="200000" step="500">
                             <small>0 (default) derives it from the compression planning target: one promotion sends only as much source text as can become one target-sized parent, so large summaries are promoted a few at a time instead of in a fixed count. Set a token value to override.</small>
                         </label>
+                        <label>Output limit for Chronicle parents
+                            <input id="continuity_chronicle_output_tokens" class="text_pole" type="number" min="0" max="65536" step="256">
+                            <small>0 (default) sends no output cap, the same as Digest: reasoning models count their thinking against a cap and were cut off before the summary finished. The compression planning target stays the soft goal. Set a token value to enforce a hard cap.</small>
+                        </label>
                         <label>Maximum share of context
                             <input id="continuity_chronicle_context_share" class="text_pole" type="number" min="10" max="60" step="5">
                             <small>Default 30%. When the injected Chronicle exceeds this percentage of the context size, the oldest group of the highest layer is promoted even below node capacity, so the Chronicle always shrinks to fit. Higher keeps more detail but leaves less room for raw chat.</small>

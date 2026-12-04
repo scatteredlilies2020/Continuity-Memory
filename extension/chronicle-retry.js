@@ -5,8 +5,14 @@ export function chronicleProseRetryFeedback(error) {
     return `\n\nPrevious attempt: ${chronicleFailureReason(error)} Write a new complete and shorter account using only the source entries supplied in this request.`;
 }
 
-export function chronicleProseOutputTokens(previousError = null) {
-    return /output limit|max_tokens|output (?:was |is )?(?:truncated|incomplete)/iu.test(errorChainText(previousError)) ? 8192 : 4096;
+// Chronicle parents follow the Digest policy: no wire output cap unless the
+// user configures one. A cap also covers a reasoning model's thinking, which
+// cut the visible prose off before it completed on routes that count it.
+// The compression target in the prompt stays the soft goal. `undefined` means
+// provider-managed; both request paths then behave exactly as Digest does.
+export function chronicleProseOutputTokens(_previousError = null, configured = 0) {
+    const value = Math.floor(Number(configured));
+    return Number.isFinite(value) && value > 0 ? Math.min(65536, value) : undefined;
 }
 
 export function chronicleOutputBudgetRejected(error) {

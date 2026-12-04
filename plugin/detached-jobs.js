@@ -177,13 +177,17 @@ async function requestHierarchyText(job, layer, prompt, fallbackPrompt, reviewSy
             delete request.continuity_prefill;
             delete request.json_schema;
             delete request.response_format;
+            // null removes every cap; a number sets one; the template marker
+            // keeps the provider-aware default the plan was built with.
             if (proseTokens === null) {
                 delete request.max_tokens;
                 delete request.max_completion_tokens;
                 delete request.maxOutputTokens;
-            } else if (request.max_completion_tokens != null) request.max_completion_tokens = proseTokens;
-            else Object.assign(request, outputTokenPayload(request.model, proseTokens));
-            if (request.maxOutputTokens != null) request.maxOutputTokens = proseTokens;
+            } else if (typeof proseTokens === 'number') {
+                if (request.max_completion_tokens != null) request.max_completion_tokens = proseTokens;
+                else Object.assign(request, outputTokenPayload(request.model, proseTokens));
+                if (request.maxOutputTokens != null) request.maxOutputTokens = proseTokens;
+            }
         }
         if (request && reviewSystem) {
             request.messages = [{ role: 'system', content: reviewSystem }, { role: 'user', content: text }];
@@ -224,16 +228,21 @@ function reviewChronicleProvenance(job, result, records) {
         requestHierarchyText(job, job.hierarchy.chronicle, prompt, prompt, system, schema));
 }
 
+// The prose format must still replace the template's messages and drop its
+// JSON schema when no cap is configured; only the output keys are left alone.
+const TEMPLATE_OUTPUT_TOKENS = Symbol('template-output-tokens');
+
 async function requestHierarchy(job, layer, records, label, previousError = null) {
     if (layer.outputMode === 'prose-v1') {
         const task = renderPromptTemplate(layer.taskTemplate, {
             nodes: formatChronicleNodes(records), format: CHRONICLE_PROSE_FORMAT, schema: CHRONICLE_PROSE_FORMAT,
         }, ['nodes']);
         const prompt = `${task}\n\n${CHRONICLE_PROSE_FORMAT}\n${chronicleCompressionGuide(records, job.hierarchy?.settings)}${chronicleProseRetryFeedback(previousError)}`;
-        const request = tokens => requestHierarchyText(job, layer, prompt, prompt, null, null, tokens);
+        const request = tokens => requestHierarchyText(job, layer, prompt, prompt, null, null,
+            tokens === undefined ? TEMPLATE_OUTPUT_TOKENS : tokens);
         let raw;
         try {
-            raw = await request(chronicleProseOutputTokens(previousError));
+            raw = await request(chronicleProseOutputTokens(previousError, job.hierarchy?.settings?.chronicleOutputTokens));
         } catch (error) {
             if (!chronicleOutputBudgetRejected(error)) throw error;
             raw = await request(null);

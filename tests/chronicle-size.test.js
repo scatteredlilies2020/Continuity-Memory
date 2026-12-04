@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { activeChronicleNodes, addChroniclePromotion, chronicleAllowance, chronicleCompressionGuide, chronicleContextShare, chronicleSize, chronicleSourceBudget, chronicleTokenBudget, chronicleTokenTarget, nextChroniclePromotion, renderChronicleFrontier, validateChronicleCompression } from '../extension/chronicle.js';
-import { chronicleRetrySources, retryChroniclePromotion } from '../extension/chronicle-retry.js';
+import { chronicleProseOutputTokens, chronicleRetrySources, retryChroniclePromotion } from '../extension/chronicle-retry.js';
 import { buildMemoryPrompt } from '../extension/retrieval.js';
 
 const node = (id, level, from, chatKey = 'chat') => ({ id, level, from, to: from + 9, chatKey, childIds: [], text: `${id} ${'Consequential history. '.repeat(160)}` });
@@ -257,4 +257,22 @@ test('the source budget setting reaches the panel, the server job plan and the p
     const ui = readFileSync(new URL('../extension/ui.js', import.meta.url), 'utf8');
     assert.match(ui, /setSetting\('#continuity_chronicle_source_tokens', 'chronicleSourceTokens'/);
     assert.match(ui, /#continuity_chronicle_source_tokens'\)\.val\(/);
+});
+
+test('a Chronicle parent is sent without a wire output cap unless one is configured', () => {
+    // Automatic: provider-managed, like Digest. A reasoning model's thinking used to be cut off with the prose.
+    assert.equal(chronicleProseOutputTokens(), undefined);
+    assert.equal(chronicleProseOutputTokens(new Error('The response was cut off before it was complete.')), undefined);
+    assert.equal(chronicleProseOutputTokens(null, 0), undefined);
+    assert.equal(chronicleProseOutputTokens(null, 'abc'), undefined);
+    assert.equal(chronicleProseOutputTokens(null, 8192), 8192);
+    assert.equal(chronicleProseOutputTokens(null, 999999), 65536);
+    const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
+    assert.match(html, /id="continuity_chronicle_output_tokens"[^>]*min="0"/);
+    const engine = readFileSync(new URL('../extension/engine.js', import.meta.url), 'utf8');
+    assert.match(engine, /chronicleOutputTokens: settings\.chronicleOutputTokens/);
+    assert.match(engine, /chronicleProseOutputTokens\(null, settings\.chronicleOutputTokens\)/);
+    const jobs = readFileSync(new URL('../plugin/detached-jobs.js', import.meta.url), 'utf8');
+    assert.match(jobs, /chronicleProseOutputTokens\(previousError, job\.hierarchy\?\.settings\?\.chronicleOutputTokens\)/);
+    assert.doesNotMatch(jobs, /\? 8192 : 4096/);
 });
