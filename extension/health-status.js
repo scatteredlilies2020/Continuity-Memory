@@ -154,8 +154,11 @@ export function continuityHealth(state, settings, coverage = {}, now = Date.now(
     if (state.processing || state.queue?.length || ['queued', 'processing'].includes(job?.status)) {
         const lastProgress = Number(connection?.lastProgressAt) || Number(connection?.startedAt) || Date.parse(job?.startedAt);
         const quietSeconds = Number.isFinite(lastProgress) ? Math.max(0, Math.floor((now - lastProgress) / 1000)) : 0;
-        if (quietSeconds >= (Number(settings.requestIdleTimeoutSeconds) || 120)) {
-            return result('warning', 'No recent progress', `No model progress for ${quietSeconds}s. The pending section is preserved; CM will reconnect if the request stalls.`);
+        const idleTimeoutSeconds = Math.max(1, Number(settings.requestIdleTimeoutSeconds) || 600);
+        // A slow route stays visible long before it is retried, so a long
+        // timeout on an unstable connection does not look like a hang.
+        if (quietSeconds >= Math.min(120, idleTimeoutSeconds)) {
+            return result('warning', 'No recent progress', `No model progress for ${quietSeconds}s. The pending section is preserved; CM retries if nothing arrives within ${idleTimeoutSeconds}s.`);
         }
         const stage = job?.phase === 'chronicle' ? 'Promoting Chronicle'
             : connection?.phase === 'receiving' && !connection.outputCharacters ? 'Model thinking'

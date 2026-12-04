@@ -147,7 +147,7 @@
                         </label>
                         <label>Retry after no progress (seconds)
                             <input id="continuity_idle_timeout" class="text_pole" type="number" min="1" step="30">
-                            <small>Default 120. Applies to detached memory requests. New output or reasoning resets the timer; active generation can take longer.</small>
+                            <small>Default 600. Applies to memory model requests: a request that stays silent this long is retried, so keep it high on slow or unstable connections. New output or reasoning resets the timer; active generation can take longer.</small>
                         </label>
                     </div>
                     <details>

@@ -93,13 +93,14 @@ export async function retryChroniclePromotion(attempt, {
         } catch (error) {
             signal?.throwIfAborted();
             if (!isRetryableChronicleError(error)) throw error;
-            // A request that stalls before producing any output is retried as
-            // is once. A repeated stall means the request is too large for this
-            // route: shrink the group like any other correction instead of
-            // repeating the same timeout forever.
+            // A dropped connection looks like a stall too, so a request that
+            // stalls before producing any output is retried as is twice. Only
+            // three stalls in a row mean the request is too large for this
+            // route: then shrink the group like any other correction instead
+            // of repeating the same timeout forever.
             if (isStalledChronicleRequest(error)) stalls++;
             else stalls = 0;
-            if (stalls >= 2 && corrections < maxCorrections) corrections++;
+            if (stalls >= 3 && corrections < maxCorrections) corrections++;
             // Outages can recover without user intervention. A completed but
             // invalid response gets a small correction allowance, not a loop.
             if (!isTransientApiError(error) && error.status !== 409 && ++corrections > maxCorrections) {

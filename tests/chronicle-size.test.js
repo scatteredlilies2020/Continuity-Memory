@@ -177,17 +177,17 @@ test('the reply never waits for room: memory yields to unsummarized messages and
     assert.doesNotMatch(readiness, /fits/);
 });
 
-test('a repeated stall shrinks the promotion group instead of repeating the same timeout', async () => {
+test('three stalls in a row shrink the promotion group instead of repeating the same timeout', async () => {
     const children = Array.from({ length: 10 }, (_, i) => node('n' + i, 1, i * 10));
     const stall = Object.assign(new Error('Detached API request timed out waiting for progress.'), { status: 504 });
     const groups = [];
     const result = await retryChroniclePromotion(async (_previous, corrections) => {
         const sources = chronicleRetrySources(children, corrections);
         groups.push(sources.length);
-        if (groups.length < 3) throw stall;
+        if (groups.length < 4) throw stall;
         return sources.map(node => node.id);
     }, { wait: async () => {} });
-    assert.deepEqual(groups, [10, 10, 5]);
+    assert.deepEqual(groups, [10, 10, 10, 5]);
     assert.deepEqual(result, ['n0', 'n1', 'n2', 'n3', 'n4']);
     // A rate limit is an outage, not a stall: the group stays whole.
     const limited = Object.assign(new Error('429 Too Many Requests'), { status: 429 });
@@ -198,12 +198,12 @@ test('a repeated stall shrinks the promotion group instead of repeating the same
         return true;
     }, { wait: async () => {} });
     assert.deepEqual(sizes, [10, 10, 10]);
-    // One stall followed by a real answer never shrinks anything.
-    const once = [];
+    // A dropped connection that recovers never shrinks anything.
+    const twice = [];
     await retryChroniclePromotion(async (_previous, corrections) => {
-        once.push(chronicleRetrySources(children, corrections).length);
-        if (once.length === 1) throw stall;
+        twice.push(chronicleRetrySources(children, corrections).length);
+        if (twice.length <= 2) throw stall;
         return true;
     }, { wait: async () => {} });
-    assert.deepEqual(once, [10, 10]);
+    assert.deepEqual(twice, [10, 10, 10]);
 });

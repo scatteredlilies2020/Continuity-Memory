@@ -1097,7 +1097,7 @@ async function processDetachedRange(job, chunks, currentWorld) {
     if (tasks.some(task => !task)) return null;
     const submission = {
         requestId: randomUuid(),
-        requestIdleTimeoutMs: Math.max(1, Number(getSettings().requestIdleTimeoutSeconds) || 120) * 1000,
+        requestIdleTimeoutMs: Math.max(1, Number(getSettings().requestIdleTimeoutSeconds) || 600) * 1000,
         worldId: job.worldId,
         chatKey: job.chatKey,
         reason: job.reason,

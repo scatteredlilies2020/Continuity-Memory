@@ -27,7 +27,7 @@ import { requestModel } from './model-response.js';
 const jobs = new Map();
 const activeByWorld = new Map();
 const MAX_FINISHED_JOBS = 40;
-const DEFAULT_REQUEST_TIMEOUT_MS = 120000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 600000;
 const DEFAULT_RETRY_DELAY_MS = 2000;
 const MAX_RETRY_DELAY_MS = 60000;
 const DEFAULT_MAX_NETWORK_ATTEMPTS = Infinity;

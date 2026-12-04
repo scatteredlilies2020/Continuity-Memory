@@ -388,3 +388,17 @@ test('browser cache keys load the updated clear action without changing the serv
         assert.equal(manifest.version, CONTINUITY_VERSION);
     }
 });
+
+test('a long no-progress timeout still warns early and says when it will retry', () => {
+    const state = { processing: true, memoryJob: { status: 'processing', from: 148, to: 151,
+        connection: { phase: 'receiving', reasoningCharacters: 0, outputCharacters: 0, lastProgressAt: time } } };
+    const { requestIdleTimeoutSeconds: ignored, ...automatic } = settings;
+    let health = continuityHealth(state, automatic, {}, time + 121000);
+    assert.equal(health.label, 'No recent progress');
+    assert.match(health.message, /within 600s/);
+    // Nothing is retried before the timeout: the request is still running.
+    assert.equal(state.memoryJob.status, 'processing');
+    const short = continuityHealth(state, { ...settings, requestIdleTimeoutSeconds: 60 }, {}, time + 61000);
+    assert.equal(short.label, 'No recent progress');
+    assert.match(short.message, /within 60s/);
+});

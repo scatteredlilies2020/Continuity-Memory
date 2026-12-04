@@ -46,7 +46,7 @@ const DEFAULTS = Object.freeze({
     extractionBatchMessages: DEFAULT_DIGEST_GROUP_SIZE,
     extractionChunkTokens: 0,
     extractionOutputTokens: 0,
-    requestIdleTimeoutSeconds: 120,
+    requestIdleTimeoutSeconds: 600,
     correctionResponseTokens: DEFAULT_CORRECTION_RESPONSE_TOKENS,
     memoryProfileId: '',
     retrievalProfileId: '',
@@ -179,6 +179,12 @@ export function getSettings() {
     if (Number(settings.injectionBudgetDefaultVersion || 0) < 1) {
         settings.injectionBudgetTokens = 0;
         settings.injectionBudgetDefaultVersion = 1;
+        saveSettingsDebounced();
+    }
+    if (Number(settings.requestIdleTimeoutDefaultVersion || 0) < 1) {
+        // Only the shipped 120s default moves; a value the user chose is kept.
+        if (Number(settings.requestIdleTimeoutSeconds) === 120) settings.requestIdleTimeoutSeconds = 600;
+        settings.requestIdleTimeoutDefaultVersion = 1;
         saveSettingsDebounced();
     }
     if (Number(settings.extractionChunkDefaultVersion || 0) < 3) {

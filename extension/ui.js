@@ -2555,7 +2555,7 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
     });
     setSetting('#continuity_chunk', 'extractionChunkTokens', value => Math.max(0, Number(value) || 0));
     setSetting('#continuity_extraction_output_tokens', 'extractionOutputTokens', normalizeExtractionOutputTokens);
-    setSetting('#continuity_idle_timeout', 'requestIdleTimeoutSeconds', value => Math.max(1, Math.floor(Number(value) || 120)));
+    setSetting('#continuity_idle_timeout', 'requestIdleTimeoutSeconds', value => Math.max(1, Math.floor(Number(value) || 600)));
     setSetting('#continuity_retrieval_output_tokens', 'retrievalOutputTokens', normalizeExtractionOutputTokens);
     setSetting('#continuity_correction_tokens', 'correctionResponseTokens', resolveCorrectionResponseTokens);
     const scheduleChronicleMaintenance = () => {
