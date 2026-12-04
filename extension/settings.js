@@ -87,6 +87,7 @@ const DEFAULTS = Object.freeze({
     chronicleContextShare: 30,
     chronicleSourceTokens: 0,
     chronicleOutputTokens: 0,
+    chronicleParentMode: 'compact',
     thinkingMode: 'auto',
     contextReductionEnabled: true,
     rawTailMode: 'tokens',

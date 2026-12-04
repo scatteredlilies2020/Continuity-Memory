@@ -16,7 +16,8 @@ import { validateChronicleProvenance, validateExtractionProvenance } from '../ex
 import { captureScenarioContext } from '../extension/scenario-context.js';
 import { CHRONICLE_ENTRY_RULE, renderPromptTemplate } from '../extension/prompts.js';
 import { sanitizeReconciliationMetadata } from '../extension/reconciliation-policy.js';
-import { isMandatoryThinkingError, isThinkingControlError } from '../extension/thinking-policy.js';
+import { buildThinkingRequest, isMandatoryThinkingError, isThinkingControlError } from '../extension/thinking-policy.js';
+import { BOUNDED_PARENT_SYSTEM, boundedNarrative, boundedOutline, boundedParentPlan, boundedSelectPrompt, boundedStoryTime, boundedWritePrompt } from '../extension/parent-bounds.js';
 import { nextChroniclePromotion, chronicleCompressionGuide, validateChronicleCompression } from '../extension/chronicle.js';
 import { chronicleOutputBudgetRejected, chronicleProseOutputTokens, chronicleProseRetryFeedback, chronicleRetryFeedback, chronicleRetrySources, isChronicleTruncationError, retryChroniclePromotion } from '../extension/chronicle-retry.js';
 import { outputTokenPayload } from '../extension/model-compatibility.js';
@@ -169,7 +170,8 @@ function requestFromTemplate(template, placeholder, prompt) {
     return request;
 }
 
-async function requestHierarchyText(job, layer, prompt, fallbackPrompt, reviewSystem = null, reviewSchema = null, proseTokens = undefined) {
+async function requestHierarchyText(job, layer, prompt, fallbackPrompt, reviewSystem = null, reviewSchema = null, proseTokens = undefined,
+    { disableThinking = Boolean(job.chronicleThinkingOff) } = {}) {
     const prepare = (template, text) => {
         const request = requestFromTemplate(template, layer.placeholder, text);
         if (request && proseTokens !== undefined) {
@@ -198,6 +200,7 @@ async function requestHierarchyText(job, layer, prompt, fallbackPrompt, reviewSy
             }
             else if (request.json_schema) request.json_schema = reviewSchema;
         }
+        if (request && disableThinking) withoutThinking(request);
         return request;
     };
     const primary = prepare(layer.request, prompt);
@@ -223,6 +226,37 @@ async function requestHierarchyText(job, layer, prompt, fallbackPrompt, reviewSy
     return raw;
 }
 
+// Reasoning spends a route's output ceiling and time on hidden thinking. The
+// bounded parent mode asks for short mechanical answers instead, so it asks
+// the route not to reason. The same route uses the same control keys, so the
+// "off" payload replaces the template's.
+function withoutThinking(request) {
+    const { payload } = buildThinkingRequest({
+        mode: 'off', source: String(request.chat_completion_source || ''), model: String(request.model || ''),
+        url: String(request.custom_url || request.reverse_proxy || request.api_url || ''),
+    });
+    return Object.assign(request, payload);
+}
+
+// Short by construction: select a bounded number of points, then write a
+// bounded narrative from them. Both replies are trimmed mechanically, so no
+// attempt has to be repeated for length and the parent never depends on the
+// model's own judgement of "about 30%".
+async function boundedParent(job, layer, records, label, previousError) {
+    const plan = boundedParentPlan(records, job.hierarchy?.settings);
+    const feedback = chronicleProseRetryFeedback(previousError);
+    job.chronicleThinkingOff = true;
+    const ask = instruction => requestHierarchyText(job, layer, `${instruction}${feedback}`, `${instruction}${feedback}`,
+        BOUNDED_PARENT_SYSTEM, null, TEMPLATE_OUTPUT_TOKENS, { disableThinking: true });
+    const outline = boundedOutline(await ask(boundedSelectPrompt(formatChronicleNodes(records), plan)), plan);
+    if (!outline.length) throw Object.assign(new Error('The selection returned no points.'), { code: 'CM_INCOMPLETE_CHRONICLE' });
+    const narrative = boundedNarrative(await ask(boundedWritePrompt(outline, plan)), plan.narrativeWords);
+    const result = { ...normalizeChronicleProse(narrative, label), storyTime: boundedStoryTime(records) };
+    validateChronicleCompression(result, records);
+    await reviewChronicleProvenance(job, result, records);
+    return result;
+}
+
 function reviewChronicleProvenance(job, result, records) {
     return validateChronicleProvenance(result, records, (prompt, system, schema) =>
         requestHierarchyText(job, job.hierarchy.chronicle, prompt, prompt, system, schema));
@@ -233,6 +267,11 @@ function reviewChronicleProvenance(job, result, records) {
 const TEMPLATE_OUTPUT_TOKENS = Symbol('template-output-tokens');
 
 async function requestHierarchy(job, layer, records, label, previousError = null, truncations = 0) {
+    // A client that predates the parent-mode setting only knows the narrative
+    // form. For it, bounded is the safer default: a stale tab must not fall
+    // back into summaries that only the model's diligence keeps short.
+    const staleNarrative = layer.outputMode === 'prose-v1' && job.hierarchy?.settings?.chronicleParentMode === undefined;
+    if (layer.outputMode === 'bounded-v1' || staleNarrative) return boundedParent(job, layer, records, label, previousError);
     if (layer.outputMode === 'prose-v1') {
         const task = renderPromptTemplate(layer.taskTemplate, {
             nodes: formatChronicleNodes(records), format: CHRONICLE_PROSE_FORMAT, schema: CHRONICLE_PROSE_FORMAT,

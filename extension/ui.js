@@ -1741,6 +1741,7 @@ export function renderRuntime(refreshSettings = true) {
         $('#continuity_chronicle_context_share').val(chronicleContextShare(settings));
         $('#continuity_chronicle_source_tokens').val(Math.max(0, Math.round(Number(settings.chronicleSourceTokens) || 0)));
         $('#continuity_chronicle_output_tokens').val(Math.max(0, Math.round(Number(settings.chronicleOutputTokens) || 0)));
+        $('#continuity_chronicle_parent_mode').val(settings.chronicleParentMode === 'narrative' ? 'narrative' : 'compact');
         $('#continuity_thinking').val(settings.thinkingMode);
         $('#continuity_retrieval_thinking').val(settings.retrievalThinkingMode);
         setControlValue('#continuity_retrieval_prompt', settings.retrievalSystemPrompt);
@@ -2565,6 +2566,7 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
         scheduleMemoryMaintenance?.();
     };
     setSetting('#continuity_hierarchy_mode', 'hierarchyMode', value => value === 'off' ? 'off' : 'chronicle', scheduleChronicleMaintenance);
+    setSetting('#continuity_chronicle_parent_mode', 'chronicleParentMode', value => value === 'narrative' ? 'narrative' : 'compact', scheduleChronicleMaintenance);
     setSetting('#continuity_chronicle_capacity', 'chronicleLayerCapacity', value => Math.min(100, Math.max(8, Number(value) || 24)), scheduleChronicleMaintenance);
     setSetting('#continuity_chronicle_token_target', 'chronicleTokenTarget', value => chronicleTokenTarget({ chronicleTokenTarget: value }), scheduleChronicleMaintenance);
     setSetting('#continuity_chronicle_context_share', 'chronicleContextShare', value => chronicleContextShare({ chronicleContextShare: value }), scheduleChronicleMaintenance);

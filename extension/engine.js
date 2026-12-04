@@ -892,7 +892,8 @@ function prepareDetachedChronicleLayer() {
     return {
         ...requests,
         placeholder,
-        outputMode: 'prose-v1',
+        // Bounded parents are short by construction; the narrative mode relies on the model.
+        outputMode: settings.chronicleParentMode === 'narrative' ? 'prose-v1' : 'bounded-v1',
         taskTemplate: settings.chronicleTaskTemplate || DEFAULT_CHRONICLE_TASK_TEMPLATE,
         valueKey: 'nodes',
     };
@@ -914,6 +915,7 @@ function prepareDetachedHierarchyPlan() {
                 chronicleContextShare: settings.chronicleContextShare,
                 chronicleSourceTokens: settings.chronicleSourceTokens,
                 chronicleOutputTokens: settings.chronicleOutputTokens,
+                chronicleParentMode: settings.chronicleParentMode,
             },
             chronicle,
         };

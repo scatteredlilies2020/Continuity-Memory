@@ -199,7 +199,7 @@ for (const [scenario, plain, expected] of [
         const sizes = [];
         const placeholder = '__CHRONICLE_PROMPT__';
         const { job } = createDetachedJob(req, { worldId: 'world', chatKey: 'chat', reason: 'chronicle', tasks: [], hierarchy: {
-            settings: { chronicleLayerCapacity: 24, chroniclePromotionSize: 10 }, chronicle: {
+            settings: { chronicleLayerCapacity: 24, chroniclePromotionSize: 10, chronicleParentMode: 'narrative' }, chronicle: {
                 request: { model: 'test', messages: [{ role: 'user', content: placeholder }] }, placeholder,
                 taskTemplate: '{{format}}\n{{nodes}}', valueKey: 'nodes', outputMode: 'prose-v1',
             },
@@ -287,7 +287,7 @@ for (const scenario of ['truncated output', 'truncated twice', 'cap not supporte
         if (scenario === 'cap not supported') template[capKey] = 4096;
         if (scenario === 'provider default kept') template[capKey] = 8192;
         const { job } = createDetachedJob(req, { worldId: 'world', chatKey: 'chat', reason: 'chronicle', tasks: [], hierarchy: {
-            settings: { chronicleLayerCapacity: 24, chroniclePromotionSize: 10, chronicleOutputTokens: scenario === 'cap not supported' ? 4096 : 0 },
+            settings: { chronicleLayerCapacity: 24, chroniclePromotionSize: 10, chronicleParentMode: 'narrative', chronicleOutputTokens: scenario === 'cap not supported' ? 4096 : 0 },
             chronicle: { request: template, placeholder, taskTemplate: '{{format}}\n{{nodes}}', valueKey: 'nodes', outputMode: 'prose-v1' },
         } }, { loadWorld: async () => structuredClone(world), saveWorld: async (_, next) => { world = structuredClone(next); } }, {
             retryDelayMs: 1, maxRetryDelayMs: 1, maxNetworkAttempts: 2,
@@ -332,4 +332,91 @@ test('a smaller promotion cannot overlap a parent saved while it was being gener
     const saved = structuredClone(world);
     assert.throws(() => addChroniclePromotion(world, result, sources), /Chronicle sources changed/);
     assert.deepEqual(world, saved);
+});
+
+test('a bounded parent stays short whatever the model returns, without a repeated attempt', async () => {
+    const req = { socket: { localPort: 3210 }, headers: {}, user: { directories: { root: 'bounded-parent' } } };
+    const entry = index => ({ id: `c${index}`, level: 0, chatKey: 'chat', from: index, to: index, childIds: [], capsuleIds: [`d${index}`],
+        title: `Journey ${index}`, storyTime: `Day ${index}`, text: `Journey ${index} ${'Consequential history. '.repeat(160)}` });
+    const original = Array.from({ length: 25 }, (_, index) => entry(index));
+    let world = { id: 'world', chronicle: structuredClone(original) };
+    const calls = [];
+    const sentence = 'Alice travelled north and reached the old city. ';
+    const { job } = createDetachedJob(req, { worldId: 'world', chatKey: 'chat', reason: 'chronicle', tasks: [], hierarchy: {
+        settings: { chronicleLayerCapacity: 24, chroniclePromotionSize: 10 }, chronicle: {
+            request: { chat_completion_source: 'custom', model: 'test', include_reasoning: true, reasoning_effort: 'low',
+                custom_include_body: JSON.stringify({ reasoning_effort: 'low' }), messages: [{ role: 'user', content: '__CHRONICLE_PROMPT__' }] },
+            placeholder: '__CHRONICLE_PROMPT__', taskTemplate: '{{format}}\n{{nodes}}', valueKey: 'nodes', outputMode: 'bounded-v1',
+        },
+    } }, { loadWorld: async () => structuredClone(world), saveWorld: async (_, next) => { world = structuredClone(next); } }, {
+        retryDelayMs: 1, maxRetryDelayMs: 1, maxNetworkAttempts: 2,
+        fetchImpl: async (_, options) => {
+            const request = JSON.parse(options.body);
+            const prompt = request.messages.find(message => message.role === 'user').content;
+            calls.push({ prompt, thinking: request.include_reasoning, effort: request.reasoning_effort });
+            if (calls.length === 1) {
+                // Far too many points, each far too long.
+                return Response.json({ choices: [{ message: { content: Array.from({ length: 60 }, (_, i) => `${i + 1}. ${`point${i} `.repeat(30)}`).join('\n') } }] });
+            }
+            if (calls.length === 2) {
+                // A narrative well past its limit, made of complete eight-word sentences.
+                return Response.json({ choices: [{ message: { content: sentence.repeat(200) } }] });
+            }
+            // The provenance review must not be needed for neutral notes.
+            assert.fail(`unexpected request: ${prompt.slice(0, 80)}`);
+        },
+    });
+    const deadline = Date.now() + 5000;
+    while (['queued', 'processing'].includes(getDetachedJob(req, job.id).status) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+    const finished = getDetachedJob(req, job.id);
+    assert.equal(finished.status, 'complete', finished.error || finished.hierarchyError);
+    assert.equal(finished.hierarchyError, '');
+    assert.equal(finished.chronicle, 1);
+    // One selection and one narrative: nothing is repeated for length, and neither reasons.
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(call => call.thinking === false && call.effort === 'none'));
+    assert.match(calls[0].prompt, /at most \d+ lines, each at most 22 words/);
+    assert.match(calls[1].prompt, /at most \d+ words from these notes/);
+    // The narrative was written from the trimmed notes, not from the sixty points.
+    assert.ok(!calls[1].prompt.includes('point30'));
+    const parent = world.chronicle.at(-1);
+    assert.equal(parent.level, 1);
+    assert.equal(parent.childIds.length, 7);
+    assert.ok(parent.text.split(' ').length <= Math.ceil(Number(/at most (\d+) words from/.exec(calls[1].prompt)[1]) * 1.1));
+    assert.ok(parent.text.endsWith('.'));
+    assert.ok(parent.text.length < parent.childIds.reduce((sum, id) => sum + original.find(item => item.id === id).text.length, 0));
+    assert.equal(parent.storyTime, 'Day 0 → Day 6');
+    assert.deepEqual(world.chronicle.slice(0, 25), original);
+});
+
+test('a narrative plan from a client without the parent-mode setting is built bounded', async () => {
+    const req = { socket: { localPort: 3210 }, headers: {}, user: { directories: { root: 'stale-narrative-plan' } } };
+    const original = Array.from({ length: 25 }, (_, index) => ({ id: `c${index}`, level: 0, chatKey: 'chat', from: index, to: index, childIds: [],
+        text: `Journey ${index} ${'Consequential history. '.repeat(160)}` }));
+    let world = { id: 'world', chronicle: structuredClone(original) };
+    const prompts = [];
+    const { job } = createDetachedJob(req, { worldId: 'world', chatKey: 'chat', reason: 'chronicle', tasks: [], hierarchy: {
+        // No chronicleParentMode: a tab that has not reloaded since the setting existed.
+        settings: { chronicleLayerCapacity: 24, chroniclePromotionSize: 10 }, chronicle: {
+            request: { model: 'test', messages: [{ role: 'user', content: '__CHRONICLE_PROMPT__' }] }, placeholder: '__CHRONICLE_PROMPT__',
+            taskTemplate: '{{format}}\n{{nodes}}', valueKey: 'nodes', outputMode: 'prose-v1',
+        },
+    } }, { loadWorld: async () => structuredClone(world), saveWorld: async (_, next) => { world = structuredClone(next); } }, {
+        retryDelayMs: 1, maxRetryDelayMs: 1, maxNetworkAttempts: 2,
+        fetchImpl: async (_, options) => {
+            const prompt = JSON.parse(options.body).messages.find(message => message.role === 'user').content;
+            prompts.push(prompt);
+            if (prompts.length === 1) return Response.json({ choices: [{ message: { content: '- Alice reached the city.\n- She rested there.' } }] });
+            return Response.json({ choices: [{ message: { content: 'Alice reached the city and rested there.' } }] });
+        },
+    });
+    const deadline = Date.now() + 5000;
+    while (['queued', 'processing'].includes(getDetachedJob(req, job.id).status) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+    const finished = getDetachedJob(req, job.id);
+    assert.equal(finished.status, 'complete', finished.error || finished.hierarchyError);
+    assert.equal(finished.chronicle, 1);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[0], /select the points needed to continue the story/);
+    assert.match(prompts[1], /one continuous narrative of at most/);
+    assert.equal(world.chronicle.at(-1).text, 'Alice reached the city and rested there.');
 });

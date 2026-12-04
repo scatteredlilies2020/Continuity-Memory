@@ -287,3 +287,19 @@ test('a Chronicle parent is sent without a wire output cap unless one is configu
     assert.match(jobs, /truncations = isChronicleTruncationError\(previousError\) \? truncations \+ 1 : 0/);
     assert.doesNotMatch(jobs, /\? 8192 : 4096/);
 });
+
+test('bounded parents are the default parent mode and reach the server job plan', () => {
+    const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
+    assert.match(html, /id="continuity_chronicle_parent_mode"[\s\S]{0,200}?<option value="compact">/);
+    const settings = readFileSync(new URL('../extension/settings.js', import.meta.url), 'utf8');
+    assert.match(settings, /chronicleParentMode: 'compact'/);
+    const engine = readFileSync(new URL('../extension/engine.js', import.meta.url), 'utf8');
+    assert.match(engine, /outputMode: settings\.chronicleParentMode === 'narrative' \? 'prose-v1' : 'bounded-v1'/);
+    assert.match(engine, /chronicleParentMode: settings\.chronicleParentMode/);
+    const ui = readFileSync(new URL('../extension/ui.js', import.meta.url), 'utf8');
+    assert.match(ui, /setSetting\('#continuity_chronicle_parent_mode', 'chronicleParentMode'/);
+    const jobs = readFileSync(new URL('../plugin/detached-jobs.js', import.meta.url), 'utf8');
+    // A plan from a tab without the setting is built bounded rather than left to the model.
+    assert.match(jobs, /const staleNarrative = layer\.outputMode === 'prose-v1' && job\.hierarchy\?\.settings\?\.chronicleParentMode === undefined;/);
+    assert.match(jobs, /if \(layer\.outputMode === 'bounded-v1' \|\| staleNarrative\) return boundedParent\(/);
+});
