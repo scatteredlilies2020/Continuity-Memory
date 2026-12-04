@@ -43,7 +43,7 @@ test('a failed promotion defers only Chronicle, leaving automatic Digest able to
     const world = { id: 'world' };
     let attempts = 0;
     const maintain = engineFunction('maintainChronicleHierarchy', 'async function requireRetryStorage', {
-        runtime, getSettings: () => ({ enabled: true, autoExtract: true }), getBoundWorldId: () => 'world', getChatKey: () => 'chat',
+        runtime, getSettings: () => ({ enabled: true, autoExtract: true }), getBoundWorldId: () => 'world', getChatKey: () => 'chat', getContext: () => ({ maxContext: 50000 }),
         updateRuntime: patch => Object.assign(runtime, patch), api: { getWorld: async () => ({ world }) },
         nextChroniclePromotion: () => [{}],
         processDetachedRange: async () => { attempts++; return { hierarchyError: reason, hierarchyErrorCode: 'CONTINUITY_INVALID_RESPONSE' }; },
@@ -115,7 +115,7 @@ test('pending Chronicle respects correction exhaustion until explicitly unblocke
     let scheduled = 0;
     const runtime = { world: { id: 'world' }, queue: [], chronicleBlocked: true, chronicleRetryAt: Date.now() + 300000 };
     const run = runInNewContext(`${source.slice(start, end)}\nschedulePendingChronicle`, {
-        runtime, getSettings: () => ({ enabled: true, autoExtract: true }), activeGenerationReadiness: false,
+        runtime, getSettings: () => ({ enabled: true, autoExtract: true }), activeGenerationReadiness: false, getContext: () => ({ maxContext: 50000 }),
         automaticWorkChatKey: 'chat', getChatKey: () => 'chat',
         isGenerating: () => false, getBoundWorldId: () => 'world', nextChroniclePromotion: () => [{}],
         backgroundMemoryWork: { schedule: () => { scheduled++; } },

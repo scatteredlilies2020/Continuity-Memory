@@ -21,7 +21,9 @@ import { anchoredRelativeText, anchoredStoryTime } from './temporal-anchors.js';
 import { retrievalMessageText } from './retrieval-query.js?v=0.15.0-testing.30';
 import { compactPromptProvenance } from './prompt-provenance.js?v=0.15.0-testing.30';
 import { formatEntityProfile } from './entity-profile.js';
-import { renderChronicleFrontier } from './chronicle.js';
+import { activeChronicleNodes, chronicleAllowance, renderChronicleFrontier } from './chronicle.js';
+
+const CHRONICLE_OMITTED_NOTE = 'Older Chronicle entries are left out of this reply so the latest messages fit; saved memory is unchanged.\n';
 
 function plain(value) {
     return String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -1563,20 +1565,25 @@ export function buildMemoryPrompt(world, recentMessages, budgetTokens = 2500, ch
         const chronicleTokensPerKey = Number.isFinite(configuredChronicleTokens)
             ? Math.max(1, Math.floor(configuredChronicleTokens / Math.max(1, chronicleKeys.length)))
             : undefined;
-        const story = hasChronicle
-            ? chronicleKeys.map(key => renderChronicleFrontier(
-                world,
-                key,
-                item => sourceIsCurrent(item) && !whollyRaw(item),
-                chronicleTokensPerKey,
-            )).filter(Boolean).join('\n\n')
-            : plain(world.storySoFar?.[chatKey]?.text);
         const storyHeader = '\nStory so far:\n';
+        const chronicleLimit = options.chronicleTokenLimit === undefined ? null : Math.max(0, Number(options.chronicleTokenLimit) || 0);
+        const currentChronicle = item => sourceIsCurrent(item) && !whollyRaw(item);
+        let omittedEntries = 0;
+        const story = hasChronicle
+            ? chronicleKeys.map(key => {
+                if (chronicleLimit === null) return renderChronicleFrontier(world, key, currentChronicle, chronicleTokensPerKey);
+                // Whole newest entries first; the oldest are left out of this
+                // reply only, never clipped mid-entry or removed from storage.
+                const allowed = chronicleAllowance(world, key, currentChronicle, chronicleLimit / Math.max(1, chronicleKeys.length));
+                omittedEntries += activeChronicleNodes(world, key).filter(currentChronicle).length - allowed.size;
+                return renderChronicleFrontier(world, key, item => currentChronicle(item) && allowed.has(item.id), chronicleTokensPerKey);
+            }).filter(Boolean).join('\n\n')
+            : plain(world.storySoFar?.[chatKey]?.text);
         // Story generation owns its configured allowance. Never prefix-clip the
         // saved continuity spine here: doing so preferentially removed the final
         // boundaryState and openMatters sections, even when a larger Story budget
         // had been explicitly configured.
-        if (story) storyBlock = `${storyHeader}${story}\n`;
+        if (story) storyBlock = `${storyHeader}${omittedEntries > 0 ? CHRONICLE_OMITTED_NOTE : ''}${story}\n`;
     }
 
     if (storedSceneIsCurrentFocus) {

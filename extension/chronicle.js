@@ -203,9 +203,41 @@ export function activeChronicleNodes(world, chatKey) {
     return ordered(nodes.filter(item => !covered.has(item.id)));
 }
 
+// The newest entries that fit an estimated token allowance, each kept whole.
+// Used when a single request must make room for messages memory has not
+// reached yet; saved memory is never changed.
+export function chronicleAllowance(world, chatKey, include = () => true, tokenLimit = Infinity) {
+    const nodes = activeChronicleNodes(world, chatKey).filter(include).reverse();
+    const allowed = new Set();
+    let used = 0;
+    for (const node of nodes) {
+        const size = chronicleSize([node]);
+        if (allowed.size && used + size > tokenLimit) break;
+        allowed.add(node.id);
+        used += size;
+    }
+    return allowed;
+}
+
+export const DEFAULT_CHRONICLE_CONTEXT_SHARE = 25;
+
+export function chronicleContextShare(settings = {}) {
+    return Math.min(60, Math.max(10, Math.round(Number(settings.chronicleContextShare) || DEFAULT_CHRONICLE_CONTEXT_SHARE)));
+}
+
+// Share of the host context the whole active frontier may occupy. Applied only
+// when the caller supplies the host's context size; a count-only caller keeps
+// the capacity-first rule.
+export function chronicleTokenBudget(settings = {}) {
+    const size = Number(settings.contextSize);
+    if (!Number.isFinite(size) || size <= 0) return null;
+    return Math.max(1500, Math.floor(Math.max(4000, size) * chronicleContextShare(settings) / 100));
+}
+
 export function nextChroniclePromotion(world, settings = {}) {
     const capacity = Math.max(8, Math.min(100, Math.round(Number(settings.chronicleLayerCapacity) || DEFAULT_CHRONICLE_CAPACITY)));
     const fanIn = Math.max(3, Math.min(capacity, Math.round(Number(settings.chroniclePromotionSize) || DEFAULT_CHRONICLE_FAN_IN)));
+    const budget = chronicleTokenBudget(settings);
     const chatKeys = unique((world?.chronicle || []).map(item => item.chatKey)).sort();
     for (const chatKey of chatKeys) {
         const frontier = activeChronicleNodes(world, chatKey);
@@ -214,6 +246,16 @@ export function nextChroniclePromotion(world, settings = {}) {
             const sameLevel = frontier.filter(item => Number(item.level) === level);
             if (sameLevel.length <= capacity) continue;
             return sameLevel.slice(0, fanIn);
+        }
+        // The Chronicle must always fit its share of the context. When the
+        // rendered frontier is too large, promote the oldest group of the
+        // highest layer that can still form a parent, even below capacity:
+        // older parents compress before any recent Digest is folded in.
+        if (budget === null || frontier.length < 3 || chronicleSize(frontier) <= budget) continue;
+        for (const level of levels.slice().reverse()) {
+            const sameLevel = frontier.filter(item => Number(item.level) === level);
+            if (sameLevel.length < 3) continue;
+            return sameLevel.slice(0, Math.min(fanIn, sameLevel.length));
         }
     }
     return null;

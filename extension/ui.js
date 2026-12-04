@@ -1,5 +1,5 @@
 import { LEGACY_DIGEST_RESCAN_MESSAGE } from './legacy-support.js';
-import { chronicleTokenTarget, renderChronicleFrontier } from './chronicle.js';
+import { chronicleContextShare, chronicleTokenTarget, renderChronicleFrontier } from './chronicle.js';
 import { createChronicleTokenMeter, formatChronicleTokenStatus } from './chronicle-token-meter.js';
 import { characters, getRequestHeaders, saveChatConditional, this_chid } from '/script.js';
 import { getContext } from '/scripts/st-context.js';
@@ -1738,6 +1738,7 @@ export function renderRuntime(refreshSettings = true) {
         $('#continuity_chronicle_capacity').val(settings.chronicleLayerCapacity);
         $('#continuity_chronicle_fan_in').val(settings.chroniclePromotionSize);
         $('#continuity_chronicle_token_target').val(chronicleTokenTarget(settings));
+        $('#continuity_chronicle_context_share').val(chronicleContextShare(settings));
         $('#continuity_thinking').val(settings.thinkingMode);
         $('#continuity_retrieval_thinking').val(settings.retrievalThinkingMode);
         setControlValue('#continuity_retrieval_prompt', settings.retrievalSystemPrompt);
@@ -2564,6 +2565,7 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
     setSetting('#continuity_hierarchy_mode', 'hierarchyMode', value => value === 'off' ? 'off' : 'chronicle', scheduleChronicleMaintenance);
     setSetting('#continuity_chronicle_capacity', 'chronicleLayerCapacity', value => Math.min(100, Math.max(8, Number(value) || 24)), scheduleChronicleMaintenance);
     setSetting('#continuity_chronicle_token_target', 'chronicleTokenTarget', value => chronicleTokenTarget({ chronicleTokenTarget: value }), scheduleChronicleMaintenance);
+    setSetting('#continuity_chronicle_context_share', 'chronicleContextShare', value => chronicleContextShare({ chronicleContextShare: value }), scheduleChronicleMaintenance);
     setSetting('#continuity_chronicle_fan_in', 'chroniclePromotionSize', value => {
         const capacity = Math.min(100, Math.max(8, Number(getSettings().chronicleLayerCapacity) || 24));
         return Math.min(capacity, Math.max(3, Number(value) || 10));

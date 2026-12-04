@@ -9,10 +9,36 @@ import { getBoundWorldId, getChatKey, getSettings } from './settings.js?v=0.15.0
 import { tailPolicy } from './tail-policy.js';
 import { canReduceContext } from './reduction-policy.js';
 import { mapContextMessages } from './context-message-map.js';
+import { asRoleplayBlockingError, isRoleplayBlockingError } from './generation-policy.js?v=0.15.0-testing.30&catchup-gate=3';
 
 const tokenCache = new Map();
 const fixedPromptTokensByChat = new Map();
 let pendingTextMeasurement = null;
+
+// Input tokens the host can actually spend on a request: the interceptor's
+// context size, less the response tokens a Chat Completion preset reserves.
+export function rawHistoryInputSize(contextSize, manager = promptManager) {
+    const limits = [Number(contextSize)].filter(value => Number.isFinite(value) && value > 0);
+    const presetContext = Number(manager?.serviceSettings?.openai_max_context);
+    if (Number.isFinite(presetContext) && presetContext > 0) {
+        limits.push(Math.max(0, presetContext - Math.max(0, Number(manager?.serviceSettings?.openai_max_tokens) || 0)));
+    }
+    return limits.length ? Math.min(...limits) : 50000;
+}
+
+// Tokens left for raw chat after the fixed prompt and the memory injection.
+// Null until a completed request has measured this chat's fixed prompt, so the
+// first request after a reload is never refused on a guess.
+export function rawHistoryRoom(contextSize, { memoryTokens = null, previousMemoryTokens = runtime.lastInjectionTokens } = {}) {
+    const chatKey = getChatKey();
+    const fixed = chatKey ? fixedPromptTokensByChat.get(chatKey) : undefined;
+    if (!Number.isFinite(fixed)) return null;
+    // The measured prompt held the previous injection; account for this one.
+    const measured = Number.isFinite(memoryTokens) && Number.isFinite(previousMemoryTokens)
+        ? fixed + memoryTokens - previousMemoryTokens : fixed;
+    const size = rawHistoryInputSize(contextSize);
+    return Math.max(0, size - measured - Math.max(2000, Math.round(size * 0.05)));
+}
 
 function messageRange(messages) {
     const indexes = (messages || []).map(message => Number(message?.index)).filter(Number.isFinite);
@@ -28,7 +54,7 @@ async function countMessage(identity) {
     return count;
 }
 
-export async function reduceChatContext(coreChat, contextSize, _abort, type, { cachedOnly = false } = {}) {
+export async function reduceChatContext(coreChat, contextSize, _abort, type, { cachedOnly = false, memoryTokens = null, allowBlock = true } = {}) {
     const settings = getSettings();
     if (!canReduceContext(settings, coreChat, type)) {
         return { rawTailRange: messageRange(coreChat) };
@@ -74,26 +100,74 @@ export async function reduceChatContext(coreChat, contextSize, _abort, type, { c
             tailMessages++;
         }
 
-        const kept = [];
+        const entries = [];
         let hiddenMessages = 0;
         let hiddenTokens = 0;
+        const positionByIdentity = new Map(comparable.map(item => [item.position, item]));
+        // A byte estimate stands in for a message whose exact count is not
+        // cached yet; the raw byte count used for budgeting overstates it 4x.
+        const fitTokens = position => {
+            if (!cachedOnly) return Math.max(1, Number(countByPosition.get(position)) || 1);
+            const identity = positionByIdentity.get(position)?.promptIdentity;
+            const cached = identity ? tokenCache.get(fingerprintMessage(identity)) : undefined;
+            return cached ?? Math.ceil(String(identity?.text || '').length / 3.5) + 16;
+        };
         for (let position = 0; position < coreChat.length; position++) {
             const message = coreChat[position];
             const mappedMessage = mappedByPosition.get(position);
             const promptIdentity = mappedMessage?.promptIdentity;
             const sourceIdentity = mappedMessage?.sourceIdentity;
-            if (!promptIdentity || !sourceIdentity || tailPositions.has(position)) {
-                kept.push(message);
+            if (!promptIdentity || !sourceIdentity) {
+                entries.push({ message, covered: null, tokens: fitTokens(position) });
                 continue;
             }
             const fingerprint = fingerprintMessage(sourceIdentity);
-            if (processed.get(sourceIdentity.index) !== fingerprint) {
-                kept.push(message);
+            const covered = processed.get(sourceIdentity.index) === fingerprint;
+            if (covered && !tailPositions.has(position)) {
+                hiddenTokens += Math.max(1, Number(countByPosition.get(position)) || 1);
+                hiddenMessages++;
                 continue;
             }
-            hiddenTokens += Math.max(1, Number(countByPosition.get(position)) || 1);
-            hiddenMessages++;
+            entries.push({ message, covered, tokens: fitTokens(position) });
         }
+
+        // Messages memory has not reached yet are the only raw history no
+        // summary can replace. If they do not fit the room the host has left,
+        // drop already-summarized recent messages first; only then refuse.
+        const room = rawHistoryRoom(contextSize, { memoryTokens });
+        const totalTokens = () => entries.reduce((sum, item) => sum + (item.dropped ? 0 : item.tokens), 0);
+        let roomHiddenMessages = 0;
+        let roomHiddenTokens = 0;
+        if (room !== null) {
+            // The newest exchanges stay raw while the unsummarized ones fit.
+            const protectedCount = budgetInfo.minimumMessages;
+            const squeeze = limit => {
+                for (let index = 0; index < limit && totalTokens() > room; index++) {
+                    const item = entries[index];
+                    if (item.covered !== true) continue;
+                    item.dropped = true;
+                    roomHiddenMessages++;
+                    roomHiddenTokens += item.tokens;
+                }
+            };
+            squeeze(entries.length - protectedCount);
+            if (entries.some(item => item.covered === false && !item.dropped)) squeeze(entries.length);
+        }
+        const uncoveredTokens = entries.reduce((sum, item) => sum + (!item.dropped && item.covered === false ? item.tokens : 0), 0);
+        const uncoveredMessages = entries.filter(item => !item.dropped && item.covered === false).length;
+        if (room !== null && uncoveredTokens > room) {
+            // The host would silently drop the oldest of these messages: a
+            // stretch of story in neither memory nor raw chat.
+            const detail = `${uncoveredMessages} recent message${uncoveredMessages === 1 ? '' : 's'} (about ${uncoveredTokens} tokens) are not in memory yet and exceed the ${room} tokens left for raw chat.`;
+            if (allowBlock) {
+                throw asRoleplayBlockingError(new Error(`${detail} Wait for memory to catch up and retry, or raise the context size or lower the memory share.`));
+            }
+            updateRuntime({ contextReduction: { mode: 'raw-over-room', hiddenMessages, hiddenTokens, tailMessages: coreChat.length, tailTurns: Math.ceil(coreChat.length / 2), tailTokens: 0, rawRoom: room, uncoveredTokens } });
+            return { rawTailRange: messageRange(coreChat), rawRoom: room, uncoveredTokens };
+        }
+        const kept = entries.filter(item => !item.dropped).map(item => item.message);
+        hiddenMessages += roomHiddenMessages;
+        hiddenTokens += roomHiddenTokens;
 
         coreChat.splice(0, coreChat.length, ...kept);
         pendingTextMeasurement = {
@@ -104,6 +178,9 @@ export async function reduceChatContext(coreChat, contextSize, _abort, type, { c
             mode: budgetInfo.measured ? 'active-measured' : 'active-learning',
             hiddenMessages,
             hiddenTokens,
+            roomHiddenMessages,
+            rawRoom: room,
+            uncoveredTokens,
             tailMessages,
             tailTurns: Math.ceil(tailMessages / 2),
             tailTokens,
@@ -115,8 +192,10 @@ export async function reduceChatContext(coreChat, contextSize, _abort, type, { c
             .filter(item => tailPositions.has(item.position))
             .map(item => item.sourceIdentity?.index)
             .filter(Number.isFinite);
-        return { rawTailRange: rawTailIndexes.length ? { from: Math.min(...rawTailIndexes), to: Math.max(...rawTailIndexes) } : null };
+        return { rawTailRange: rawTailIndexes.length ? { from: Math.min(...rawTailIndexes), to: Math.max(...rawTailIndexes) } : null, rawRoom: room, uncoveredTokens };
     } catch (error) {
+        // A refusal is the decision, not a failure: it must reach the caller.
+        if (isRoleplayBlockingError(error)) throw error;
         console.error('[Continuity] Context reduction failed; sending original chat.', error);
         updateRuntime({
             contextReduction: { mode: 'failed-open', hiddenMessages: 0, hiddenTokens: 0, tailMessages: coreChat.length, tailTurns: Math.ceil(coreChat.length / 2), tailTokens: 0 },

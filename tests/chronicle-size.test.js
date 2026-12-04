@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { activeChronicleNodes, addChroniclePromotion, chronicleCompressionGuide, chronicleSize, chronicleTokenTarget, nextChroniclePromotion, renderChronicleFrontier, validateChronicleCompression } from '../extension/chronicle.js';
+import { activeChronicleNodes, addChroniclePromotion, chronicleAllowance, chronicleCompressionGuide, chronicleContextShare, chronicleSize, chronicleTokenBudget, chronicleTokenTarget, nextChroniclePromotion, renderChronicleFrontier, validateChronicleCompression } from '../extension/chronicle.js';
 import { retryChroniclePromotion } from '../extension/chronicle-retry.js';
+import { buildMemoryPrompt } from '../extension/retrieval.js';
 
 const node = (id, level, from, chatKey = 'chat') => ({ id, level, from, to: from + 9, chatKey, childIds: [], text: `${id} ${'Consequential history. '.repeat(160)}` });
 
@@ -89,4 +90,88 @@ test('shared compression guidance targets all fields without imposing truncation
         assert.equal(output.emotionalArc, record.emotionalArc);
         assert.equal(output.closingState, record.closingState);
     }
+});
+
+test('size pressure promotes oldest and highest first below capacity so the frontier always fits its context share', () => {
+    const settings = { contextSize: 50000 };
+    const budget = chronicleTokenBudget(settings);
+    assert.equal(budget, 12500);
+    assert.equal(chronicleTokenBudget({}), null);
+    // Fifteen C1 and twenty C0 nodes: no layer overflows, but the frontier is far too large.
+    const world = { chronicle: [
+        ...Array.from({ length: 15 }, (_, i) => node('c1-' + i, 1, i * 40)),
+        ...Array.from({ length: 20 }, (_, i) => node('c0-' + i, 0, 600 + i * 8)),
+    ] };
+    assert.equal(nextChroniclePromotion(world), null);
+    assert.ok(chronicleSize(activeChronicleNodes(world, 'chat')) > budget);
+    const levels = [];
+    for (let children, guard = 0; (children = nextChroniclePromotion(world, settings)) && guard++ < 100;) {
+        levels.push(children[0].level);
+        addChroniclePromotion(world, { summary: 'Compact history.' }, children);
+    }
+    // Highest layer first, oldest group: recent Digests are the last to fold. C2 appears without a full layer.
+    assert.deepEqual(levels.slice(0, 3), [1, 1, 0]);
+    assert.ok(world.chronicle.some(n => n.level === 2));
+    assert.ok(chronicleSize(activeChronicleNodes(world, 'chat')) <= budget);
+    assert.equal(nextChroniclePromotion(world, settings), null);
+    assert.equal(world.chronicle.length, 35 + levels.length);
+});
+
+test('size pressure never promotes a layer of fewer than three nodes or mixes chats', () => {
+    const settings = { contextSize: 4000 };
+    const ladder = { chronicle: [node('a', 2, 0), node('b', 1, 40), node('c', 0, 60)] };
+    assert.equal(nextChroniclePromotion(ladder, settings), null);
+    const world = { chronicle: [node('x', 0, 0, 'other'), node('y', 0, 10, 'other'), node('z', 0, 20, 'other'), node('solo', 1, 0)] };
+    assert.deepEqual(nextChroniclePromotion(world, settings).map(n => n.id), ['x', 'y', 'z']);
+});
+
+test('the app supplies its context size to every promotion check', () => {
+    for (const file of ['engine.js', 'index.js']) {
+        const source = readFileSync(new URL('../extension/' + file, import.meta.url), 'utf8');
+        assert.match(source, /contextSize: getContext\(\)\.maxContext/);
+        assert.doesNotMatch(source, /nextChroniclePromotion\((?:world|runtime\.world), (?:getSettings\(\)|settings)\)/);
+    }
+});
+
+test('the context share is an adjustable percentage with safe bounds and a default', () => {
+    assert.equal(chronicleContextShare({}), 25);
+    assert.equal(chronicleTokenBudget({ contextSize: 50000, chronicleContextShare: 40 }), 20000);
+    assert.equal(chronicleTokenBudget({ contextSize: 50000, chronicleContextShare: 1 }), 5000);
+    assert.equal(chronicleTokenBudget({ contextSize: 50000, chronicleContextShare: 500 }), 30000);
+    assert.equal(chronicleTokenBudget({ contextSize: 50000, chronicleContextShare: 'abc' }), 12500);
+    assert.equal(chronicleTokenBudget({ chronicleContextShare: 40 }), null);
+    const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
+    assert.match(html, /id="continuity_chronicle_context_share"[^>]*min="10" max="60"/);
+    const engine = readFileSync(new URL('../extension/engine.js', import.meta.url), 'utf8');
+    assert.match(engine, /chronicleContextShare: settings\.chronicleContextShare/);
+});
+
+test('the Chronicle yields whole oldest entries for one reply and says so, without changing saved memory', () => {
+    const world = { chronicle: Array.from({ length: 6 }, (_, i) => node('k' + i, 0, i * 8)) };
+    const one = chronicleSize([node('x', 0, 0)]);
+    // Entries are kept whole: two and a half entries' worth holds only two.
+    assert.deepEqual([...chronicleAllowance(world, 'chat', () => true, one * 2.5)], ['k5', 'k4']);
+    assert.deepEqual([...chronicleAllowance(world, 'chat', () => true, one * 3.5)], ['k5', 'k4', 'k3']);
+    // Even no allowance keeps the newest entry.
+    assert.deepEqual([...chronicleAllowance(world, 'chat', () => true, 0)], ['k5']);
+    const full = buildMemoryPrompt(world, [], 6000, 'chat').prompt;
+    const trimmed = buildMemoryPrompt(world, [], 6000, 'chat', [], '', new Map(), { chronicleTokenLimit: one }).prompt;
+    assert.match(full, /\[C0\] k0 /);
+    assert.doesNotMatch(trimmed, /\[C0\] k0 /);
+    assert.match(trimmed, /\[C0\] k5 /);
+    assert.match(trimmed, /Older Chronicle entries are left out of this reply/);
+    assert.doesNotMatch(full, /Older Chronicle entries are left out/);
+    assert.equal(world.chronicle.length, 6);
+    assert.ok(trimmed.length < full.length);
+});
+
+test('the reply never waits for room: memory yields to unsummarized messages and a preview never blocks', () => {
+    const source = readFileSync(new URL('../extension/index.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /fits: async/);
+    assert.match(source, /rebuild\(\{ chronicleTokenLimit: chronicleLimit \}\)/);
+    assert.match(source, /memoryTokens: snapshot\.injectionTokens, allowBlock: false/);
+    assert.match(source, /memoryTokens: snapshot\?\.injectionTokens \|\| 0/);
+    assert.match(source, /reduceChatContext\(previewChat, context\.maxContext, null, 'normal', \{ allowBlock: false \}\)/);
+    const readiness = readFileSync(new URL('../extension/generation-readiness.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(readiness, /fits/);
 });

@@ -910,6 +910,8 @@ function prepareDetachedHierarchyPlan() {
                 chronicleLayerCapacity: settings.chronicleLayerCapacity,
                 chroniclePromotionSize: settings.chroniclePromotionSize,
                 chronicleTokenTarget: settings.chronicleTokenTarget,
+                contextSize: getContext().maxContext,
+                chronicleContextShare: settings.chronicleContextShare,
             },
             chronicle,
         };
@@ -1591,7 +1593,7 @@ async function generateChronicleWithRetry(nodes, epoch, sourceRepair = false) {
 export async function buildNextChronicle(worldId = getBoundWorldId(), expectedEpoch = null, { embed = true } = {}) {
     if (!worldId) throw new Error('Open a chat and prepare its memory first.');
     let world = runtime.world?.id === worldId ? structuredClone(runtime.world) : (await api.getWorld(worldId)).world;
-    const candidates = nextChroniclePromotion(world, getSettings());
+    const candidates = nextChroniclePromotion(world, { ...getSettings(), contextSize: getContext().maxContext });
     if (!candidates) return null;
     const destination = (Number(candidates[0].level) || 0) + 1;
     updateRuntime({ arcStatus: `Promoting ${candidates.length} C${candidates[0].level} nodes into Chronicle C${destination}…`, arcError: '', chronicleDeferred: false });
@@ -1622,7 +1624,7 @@ export async function maintainChronicleHierarchy() {
             throw Object.assign(new Error('Processing stopped; active memory changed.'), { code: RUNTIME_CANCELLED_CODE });
         }
         updateRuntime({ world });
-        if (!nextChroniclePromotion(world, settings)) return null;
+        if (!nextChroniclePromotion(world, { ...settings, contextSize: getContext().maxContext })) return null;
         promotionStarted = true;
         updateRuntime({
             status: 'building',
@@ -1991,7 +1993,7 @@ export async function restartHierarchyFromDigest() {
         let chroniclePromotions = 0;
 
         for (;;) {
-            const nodes = nextChroniclePromotion(world, getSettings());
+            const nodes = nextChroniclePromotion(world, { ...getSettings(), contextSize: getContext().maxContext });
             if (!nodes) break;
             const destination = (Number(nodes[0].level) || 0) + 1;
             updateRuntime({

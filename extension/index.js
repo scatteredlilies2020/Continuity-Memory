@@ -28,7 +28,7 @@ import { sourceMutationAffectsStoredMemory } from './coverage.js?mutation-tail=1
 import { shouldCapturePromptMeasurement } from './prompt-measurement-policy.js';
 import { createRetrievalSnapshot, retrievalSnapshotPatch } from './retrieval-snapshot.js?v=0.15.0-testing.30';
 import { createBackgroundScheduler } from './background-scheduler.js';
-import { nextChroniclePromotion } from './chronicle.js';
+import { activeChronicleNodes, chronicleSize, nextChroniclePromotion } from './chronicle.js';
 import { buildPlanningEvidence, createContinuityContextBridge } from './context-bridge.js?v=0.15.0-testing.30';
 
 import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1';
@@ -339,18 +339,61 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
                 sourceMessages, recentMessages: recent, snapshot, bridgeMetadata, retrievalKey,
             });
         }
+        const rebuildMemory = (tokens, extra = {}) => buildMemoryPrompt(world, recent, tokens, chatKey, expandedTerms,
+            settings.injectionInstruction, semanticRanks, {
+                invalidSourceRanges: findInvalidExtractionRanges(world, sourceMessages, chatKey),
+                includeSceneCheckpoint: getProcessingCoverage(world, sourceMessages).pending === 0,
+                includeStorySoFar: settings.storySoFarEnabled,
+                ...extra,
+            });
+        const chronicleTokens = () => chronicleSize(activeChronicleNodes(world, chatKey));
         snapshot = await timeGenerationStep('CM: final context capacity', () => fitGenerationMemory({
             snapshot, contextSize: Number(contextSize) || context.maxContext,
             manager: context.mainApi === 'openai' ? promptManager : null,
             recentText: coreChat.slice(-4).map(message => `${message.name || ''}: ${message.mes || ''}`).join('\n\n'),
             countTokens: text => waitForGenerationTask(() => getTokenCountAsync(text), controller.signal),
-            rebuild: tokens => buildMemoryPrompt(world, recent, tokens, chatKey, expandedTerms,
-                settings.injectionInstruction, semanticRanks, {
-                    invalidSourceRanges: findInvalidExtractionRanges(world, sourceMessages, chatKey),
-                    includeSceneCheckpoint: getProcessingCoverage(world, sourceMessages).pending === 0,
-                    includeStorySoFar: settings.storySoFarEnabled,
-                }),
+            rebuild: rebuildMemory,
         }), timing);
+        controller.signal.throwIfAborted();
+        // The room for raw chat is measured beside the whole memory block:
+        // Chronicle, scene checkpoint and every recalled record together, plus
+        // the rest of the prompt. Nothing waits. Messages memory has not reached
+        // yet outrank memory, so when they do not fit, memory yields for this
+        // one reply: recalled detail gives up budget first, then the oldest
+        // Chronicle entries are left out. Saved memory is never changed.
+        let recallBudget = Number(snapshot?.injectionBudget?.tokens) || 0;
+        let chronicleLimit = null;
+        let memoryYields = 0;
+        for (let attempt = 0; attempt < 8 && snapshot?.injection; attempt++) {
+            const probe = coreChat.slice();
+            const fit = await timeGenerationStep('CM: raw history beside memory', () => reduceChatContext(probe, contextSize, abort, type,
+                { cachedOnly: true, memoryTokens: snapshot.injectionTokens, allowBlock: false }), timing);
+            // No measurement (reduction off, cold memory) means unknown.
+            if (!fit || fit.rawRoom === null || fit.uncoveredTokens <= fit.rawRoom) break;
+            const deficit = Math.ceil((fit.uncoveredTokens - fit.rawRoom) * 1.2);
+            const rebuild = options => timeGenerationStep('CM: memory yields room to raw history',
+                () => rebuildMemory(recallBudget, options), timing);
+            let result;
+            if (recallBudget >= 128 + deficit) {
+                recallBudget -= deficit;
+                result = await rebuild({});
+            } else if (chronicleLimit !== 0) {
+                const before = chronicleLimit === null ? chronicleTokens() : chronicleLimit;
+                chronicleLimit = Math.max(0, before - Math.max(deficit, Math.ceil(before * 0.25)));
+                result = await rebuild({ chronicleTokenLimit: chronicleLimit });
+            } else break;
+            const injectionTokens = await waitForGenerationTask(() => getTokenCountAsync(result.prompt, 0), controller.signal);
+            controller.signal.throwIfAborted();
+            if (!(injectionTokens < snapshot.injectionTokens)) {
+                // That part cannot shrink further; let the other one try.
+                if (chronicleLimit === null) recallBudget = 0;
+                else chronicleLimit = 0;
+                continue;
+            }
+            snapshot = { ...snapshot, injection: result.prompt, injectionTokens, retrieval: result.retrievalDiagnostics,
+                injectionBudget: { ...snapshot.injectionBudget, tokens: recallBudget || snapshot.injectionBudget?.tokens, contextLimited: true } };
+            memoryYields++;
+        }
         controller.signal.throwIfAborted();
         if (!injectionRefreshIsCurrent(refreshRevision) || chatKey !== getChatKey() || worldId !== getBoundWorldId()) {
             abort?.(true);
@@ -365,7 +408,7 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
             managerApplied ? 0 : placement.depth, false, placement.role);
         if (prompt) {
             await timeGenerationStep('CM: cached history reduction',
-                () => reduceChatContext(coreChat, contextSize, abort, type, { cachedOnly: true }), timing);
+                () => reduceChatContext(coreChat, contextSize, abort, type, { cachedOnly: true, memoryTokens: snapshot?.injectionTokens || 0 }), timing);
         } else {
             // A stale snapshot must not remain available to other extensions.
             continuityContextBridge.publish('');
@@ -375,7 +418,9 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
             ...(retrieval ? { retrievalAssist: retrieval.assist } : {}),
             lastGenerationRetrieval: snapshot ? { ...snapshot, phase: 'generation', prepared: usedPrepared } : null,
             lastInjection: prompt, lastInjectionTokens: snapshot?.injectionTokens || 0,
-            injectionStatus: snapshot ? 'Latest completed memory applied to the current message.'
+            injectionStatus: snapshot ? (memoryYields
+                ? `Latest completed memory applied; it was trimmed ${memoryYields} time${memoryYields === 1 ? '' : 's'} so the latest messages fit.`
+                : 'Latest completed memory applied to the current message.')
                 : 'Memory is loading in the background; using raw chat for this reply.',
             roleplayGate: null,
         });
@@ -649,7 +694,8 @@ function scheduleInjectionRefresh() {
             const context = getContext();
             const previewChat = roleplaySourceMessages(context.chat || [], 'normal')
                 .map((message, index) => ({ ...message, index }));
-            await reduceChatContext(previewChat, context.maxContext, null, 'normal');
+            // A preview only prepares a snapshot: report an unfitting remainder, never refuse.
+            await reduceChatContext(previewChat, context.maxContext, null, 'normal', { allowBlock: false });
             if (isGenerating() || generationInjectionRunning || getChatKey() !== preparationChatKey) return;
             // Keep a self-contained prepared prompt: the next appended turn
             // can move the raw-tail boundary before this snapshot is reused.
@@ -1029,7 +1075,7 @@ async function init() {
         if (automaticWorkChatKey !== getChatKey() || !settings.enabled || !settings.autoExtract || settings.hierarchyMode === 'off' || runtime.paused
             || runtime.processing || runtime.queue.length || runtime.chronicleBlocked || activeGenerationReadiness || isGenerating()
             || runtime.world?.id !== getBoundWorldId()) return;
-        if (nextChroniclePromotion(runtime.world, settings)) backgroundMemoryWork.schedule(0);
+        if (nextChroniclePromotion(runtime.world, { ...settings, contextSize: getContext().maxContext })) backgroundMemoryWork.schedule(0);
     };
     // Recover pending work after a busy pass, a disconnected tab, or a server
     // restart even when no new message event arrives to wake the scheduler.
