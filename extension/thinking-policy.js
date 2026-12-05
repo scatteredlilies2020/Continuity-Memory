@@ -36,14 +36,14 @@ function identifyCustomEndpoint({ model = '', url = '', profileName = '' } = {})
     return 'openai-compatible';
 }
 
-function customBody(adapter, mode, model, reasoningEffort = '') {
+function customBody(adapter, mode, model, reasoningEffort) {
     if (mode === 'default') return {};
     const off = mode === 'off';
     switch (adapter) {
         case 'deepseek':
             return { thinking: { type: off ? 'disabled' : 'enabled' } };
         case 'openrouter':
-            return { reasoning: { effort: reasoningEffort || (off ? 'none' : 'minimal'), exclude: true } };
+            return { reasoning: { effort: reasoningEffort, exclude: true } };
         case 'ollama':
             return { think: off ? false : (String(model).toLowerCase().includes('gpt-oss') ? 'low' : true) };
         case 'qwen':
@@ -53,7 +53,7 @@ function customBody(adapter, mode, model, reasoningEffort = '') {
                 ? { reasoning_effort: 'none', chat_template_kwargs: { enable_thinking: false } }
                 : { reasoning_effort: 'low' };
         default:
-            return { reasoning_effort: reasoningEffort || (off ? 'none' : 'minimal') };
+            return { reasoning_effort: reasoningEffort };
     }
 }
 
@@ -98,7 +98,11 @@ export function buildThinkingRequest({ mode, source = '', model = '', url = '', 
     }
 
     const adapter = identifyCustomEndpoint({ model, url, profileName });
-    const includeBody = customBody(adapter, mode, model, gemini ? reasoningEffort : '');
+    // SillyTavern overlays the custom body onto the provider request. Pass the
+    // chosen effort through to both rather than overwriting explicit Low with
+    // Minimal. Generic custom endpoints use "minimal" rather than ST's "min".
+    const wireEffort = reasoningEffort === 'min' ? 'minimal' : reasoningEffort;
+    const includeBody = customBody(adapter, mode, model, wireEffort);
     return {
         adapter: gemini ? `gemini-${adapter}` : adapter,
         payload: { ...normalized, custom_include_body: JSON.stringify(includeBody) },
@@ -121,7 +125,7 @@ export function shouldSendStructuredSchema(adapter = '', jsonSchema = null) {
 export function isThinkingControlError(error) {
     if (isMandatoryThinkingError(error)) return true;
     const message = String(error?.cause?.message || error?.message || error).toLowerCase();
-    const rejection = '(?:unknown|unsupported|invalid|restricted|not permitted|not allowed|cannot|can not|must be|only support)';
+    const rejection = '(?:unknown|unsupported|invalid|restricted|not supported|not permitted|not allowed|cannot|can not|must be|only support)';
     const control = '(?:thinking|reasoning|enable_thinking|reasoning_effort|chat_template_kwargs|\\bthink\\b)';
     return new RegExp(`${rejection}[^\\n]*${control}|${control}[^\\n]*${rejection}`).test(message);
 }

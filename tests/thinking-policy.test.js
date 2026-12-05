@@ -37,6 +37,19 @@ test('passes explicit Story-style reasoning efforts through to supported profile
     assert.deepEqual(buildThinkingRequest({ mode: 'auto', source: 'openai', model: 'gpt-5.5' }).payload, {});
 });
 
+test('custom endpoints send the selected effort even when the custom body overrides the provider request', () => {
+    for (const mode of ['low', 'medium', 'high', 'max']) {
+        const { payload, adapter } = buildThinkingRequest({ mode, source: 'custom', model: 'glm-4', url: 'http://127.0.0.1:17777/cute/mistral-ai' });
+        assert.equal(adapter, 'openai-compatible');
+        assert.equal(payload.reasoning_effort, mode);
+        const forwarded = { reasoning_effort: payload.reasoning_effort, ...JSON.parse(payload.custom_include_body) };
+        assert.equal(forwarded.reasoning_effort, mode);
+    }
+    const { payload } = buildThinkingRequest({ mode: 'minimum', source: 'custom', model: 'gpt-5.4' });
+    assert.equal(payload.reasoning_effort, 'min');
+    assert.deepEqual(JSON.parse(payload.custom_include_body), { reasoning_effort: 'minimal' });
+});
+
 test('translates explicit effort levels for Gemini and OpenRouter profiles', () => {
     const gemini = buildThinkingRequest({ mode: 'high', source: 'google', model: 'gemini-3.1-pro-preview' });
     assert.equal(gemini.payload.reasoning_effort, 'high');
@@ -45,6 +58,9 @@ test('translates explicit effort levels for Gemini and OpenRouter profiles', () 
     const openrouter = buildThinkingRequest({ mode: 'medium', source: 'custom', url: 'https://openrouter.ai/api/v1', model: 'google/gemini-3.1-pro-preview' });
     assert.equal(openrouter.payload.reasoning_effort, 'medium');
     assert.deepEqual(JSON.parse(openrouter.payload.custom_include_body), { reasoning: { effort: 'medium', exclude: true } });
+
+    const generic = buildThinkingRequest({ mode: 'high', source: 'custom', url: 'https://openrouter.ai/api/v1', model: 'example/model' });
+    assert.deepEqual(JSON.parse(generic.payload.custom_include_body), { reasoning: { effort: 'high', exclude: true } });
 });
 
 test('uses valid thinking controls for Gemini 2.5 and Gemini 3+ models', () => {
@@ -126,6 +142,7 @@ test('Gemini omits only the oversized Digest schema and retains smaller structur
 test('recognizes endpoint rejections of optional thinking controls', () => {
     assert.equal(isThinkingControlError(new Error('Unknown field enable_thinking')), true);
     assert.equal(isThinkingControlError(new Error('The value of enable_thinking is restricted to True')), true);
+    assert.equal(isThinkingControlError(new Error("reasoning_effort 'minimal' is not supported for this model; supported values: ['low', 'high', 'max']")), true);
     assert.equal(isThinkingControlError(new Error('401 Unauthorized')), false);
 });
 
