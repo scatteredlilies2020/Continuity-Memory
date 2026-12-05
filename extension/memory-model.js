@@ -13,6 +13,7 @@ import { compileRollingStorySnapshot } from './story-snapshot.js';
 import { addChroniclePromotion, chronicleTextFromCapsule, removeChronicleChat, restoreChronicleAfterReplay, syncChronicleBase } from './chronicle.js';
 import { assertCompleteChronicleEntry, requireDigestNarrative } from './extraction-contract.js?digest-narrative=1';
 import { hasChronicleNarrative } from './chronicle-validation.js';
+import { withholdCopiedStatusPanelRecords } from './status-panel.js';
 
 function text(value) {
     return String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -1240,6 +1241,8 @@ export function promoteStoredTailSnapshot(world, chatKey, latestCompleteIndex) {
 }
 
 export function mergeExtraction(world, result, meta) {
+    // Archived results and detached merges can bypass live reconciliation.
+    result = withholdCopiedStatusPanelRecords(result).result;
     // Compose the same Digest prose before storage's overview fields are
     // shortened. Replays and edits use the same composition, not a second
     // model response, and existing legacy prose stays intact.

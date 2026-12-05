@@ -5,6 +5,7 @@ import { canonicalProseIsThirdPerson, thirdPersonOnlyProse } from './canonical-p
 import { EXTRACTION_VERSION } from './coverage.js';
 import { randomUuid } from './uuid.js';
 import { splitScenarioNotes } from './extraction-context.js?v=0.15.0-testing.30';
+import { isCopiedStatusPanel, recordHasCopiedStatusPanel, withholdCopiedStatusPanelRecords } from './status-panel.js';
 
 export const TARGET_RECORD_CATEGORIES = Object.freeze(['entities', 'facts', 'states', 'relationships', 'threads', 'backgrounds']);
 
@@ -691,8 +692,9 @@ export function recoverExplicitPriorKnowledge(result, world, messages = null) {
         ...(result?.sceneCapsule?.beats || []),
         ...(result?.events || []).flatMap(item => [item?.summary, item?.consequences]),
         ...(messages || []).flatMap(message => String(message?.text ?? message?.mes ?? '')
+            .replace(/<stat\b[^>]*>[\s\S]*?<\/stat\s*>/giu, block => isCopiedStatusPanel(block) ? ' ' : block)
             .split(/[\r\n]+|(?<=[.!?;])\s+/u)),
-    ].map(cleanText).filter(Boolean);
+    ].map(cleanText).filter(source => source && !isCopiedStatusPanel(source));
     const knowledgeVerb = /\b(?:already\s+)?(?:knows?|knew|recognizes?|recognized|identifies?|identified|cites?|cited|recalls?|recalled|remembers?|remembered|acknowledges?|acknowledged)\b/iu;
     let recovered = 0;
     for (const source of strings) {
@@ -1691,6 +1693,7 @@ export function recoverExplicitFactRelationships(result, world, messages = null)
     const index = continuityEntityIndex(result, world);
     let recovered = 0;
     for (const fact of result.facts) {
+        if (recordHasCopiedStatusPanel(fact)) continue;
         const predicate = cleanText(fact?.predicate);
         const category = cleanText(fact?.category);
         const value = cleanText(fact?.value);
@@ -4035,7 +4038,7 @@ export function recoverRelationshipBackedEntityDescriptions(result, world, messa
     for (const entity of result?.entities || []) {
         const stored = (world?.entities || []).find(item => normalized(item?.name) === normalized(entity?.name));
         const relationships = [...(world?.relationships || []), ...(result?.relationships || [])]
-            .filter(relationship => [relationship?.from, relationship?.to]
+            .filter(relationship => !recordHasCopiedStatusPanel(relationship) && [relationship?.from, relationship?.to]
                 .some(endpoint => normalized(endpoint) === normalized(entity?.name)));
         const inferredRoles = [...new Set(relationships.flatMap(relationship =>
             qualifiedRelationshipRoleEvidence(entity?.name, relationship).roles))];
@@ -5322,6 +5325,12 @@ function discardSchemaPlaceholderRecords(result) {
 }
 
 export function sanitizeReconciliationMetadata(result, world, messages = null, { neutralSupporting = false } = {}) {
+    const withholdPanels = () => {
+        const checked = withholdCopiedStatusPanelRecords(result);
+        if (checked.withheld) Object.assign(result, checked.result);
+        return checked.withheld;
+    };
+    let withheldPanels = withholdPanels();
     if (neutralSupporting) normalizeSupportingResult(result);
     const missingIdentityResolutions = !Array.isArray(result.identityResolutions);
     if (missingIdentityResolutions) result.identityResolutions = [];
@@ -5385,6 +5394,7 @@ export function sanitizeReconciliationMetadata(result, world, messages = null, {
     const reconciledIdentityThreads = neutralSupporting ? 0 : reconcileResolvedIdentityThreads(result, world, messages);
     const reconciledThreads = neutralSupporting ? { resolved: 0, warnings: [] } : reconcileExplicitlyResolvedThreads(result, world, messages);
     const reopenedInternallyUnresolvedThreads = neutralSupporting ? 0 : reopenInternallyUnresolvedThreads(result);
+    withheldPanels += withholdPanels();
     if (neutralSupporting) normalizeSupportingResult(result);
     const normalizedRelationshipDescriptions = normalizeRelationshipDescriptions(result);
     const stateDurabilityGate = sanitizeStateDurability(result);
@@ -5396,7 +5406,7 @@ export function sanitizeReconciliationMetadata(result, world, messages = null, {
     const discardedUnsupportedAddresses = removeUnsupportedAddressValues(result, messages, world);
     const discardedPronounAddresses = removeUnsupportedPronounAddressValues(result, messages, world);
     const recoveredDigestEpistemicBeats = ensureSceneCapsuleEpistemicCoverage(result);
-    let ignored = schemaPlaceholderGate.discarded + thirdPersonGate.discarded + discardedAddressValues + discardedUnsupportedAddresses + discardedPronounAddresses
+    let ignored = withheldPanels + schemaPlaceholderGate.discarded + thirdPersonGate.discarded + discardedAddressValues + discardedUnsupportedAddresses + discardedPronounAddresses
         + discardedIdentityResolutions
         + discardedMalformedDesignations
         + discardedMisownedQuestionKnowledge
@@ -5466,6 +5476,7 @@ export function sanitizeReconciliationMetadata(result, world, messages = null, {
     const localWarnings = [...new Set([
         ...relationshipEndpointConflicts.map(item => item.warning),
         ...schemaPlaceholderGate.warnings,
+        ...(withheldPanels ? [`Copied status panels: withheld ${withheldPanels} structured record(s); review source for any relevant details.`] : []),
         ...thirdPersonGate.warnings,
         ...characterProfileGrounding.warnings,
         ...knowledgeBoundaryGate.warnings,

@@ -22,6 +22,7 @@ import { retrievalMessageText } from './retrieval-query.js?v=0.15.0-testing.30';
 import { compactPromptProvenance } from './prompt-provenance.js?v=0.15.0-testing.30';
 import { formatEntityProfile } from './entity-profile.js';
 import { activeChronicleNodes, chronicleAllowance, renderChronicleFrontier } from './chronicle.js';
+import { recordHasCopiedStatusPanel } from './status-panel.js';
 
 const CHRONICLE_OMITTED_NOTE = 'Older Chronicle entries are left out of this reply so the latest messages fit; saved memory is unchanged.\n';
 
@@ -1560,7 +1561,7 @@ export function buildMemoryPrompt(world, recentMessages, budgetTokens = 2500, ch
     const invalidSourceRanges = Array.isArray(options.invalidSourceRanges) ? options.invalidSourceRanges : [];
     const latestIsRaw = item => latestSourceInRawTail(item, chatKey, rawTailRange);
     const whollyRaw = item => sourcedWhollyInRawTail(item, chatKey, rawTailRange);
-    const sourceIsCurrent = item => !sourcedFromInvalidExtraction(item, invalidSourceRanges);
+    const sourceIsCurrent = item => !recordHasCopiedStatusPanel(item) && !sourcedFromInvalidExtraction(item, invalidSourceRanges);
     // A recent mention is not proof that raw chat contains every detail of a
     // merged lore record. Suppress durable recall only when all its sources are
     // in the retained tail; checkpoints/transient states still use latest scope.

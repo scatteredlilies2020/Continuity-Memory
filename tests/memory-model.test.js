@@ -30,6 +30,48 @@ function extraction(overrides = {}) {
     };
 }
 
+test('status-panel records cannot overwrite a relationship or return through archived replay', () => {
+    const data = world();
+    const meta = { chatKey: 'chat', from: 0, to: 3, allowStateUpdates: true };
+    mergeExtraction(data, extraction(), meta);
+    const original = data.relationships[0];
+    const panel = 'Psyche = Teacher | ID: protect the children | EGO: see how much Yui knows about Mio | SUPEREGO: school rules';
+    const result = extraction({
+        facts: [{ subject: 'Yui', predicate: 'knowledge of Mio', value: panel, category: 'knowledge', persistence: 'persistent', importance: 4 },
+            { subject: 'Yui', predicate: 'locker code', value: 'A', category: 'identity', persistence: 'persistent', importance: 4 }],
+        relationships: [{ ...original, targetId: original.id, dynamic: `Yui and Mio: ${panel}` }],
+        backgrounds: [{ topic: 'School board', summary: panel, certainty: 'reported', importance: 2, participants: [] }],
+    });
+    const sanitized = structuredClone(result);
+    const validation = sanitizeReconciliationMetadata(sanitized, data);
+    assert.match(validation.localWarnings.join(' '), /withheld 3 structured record/);
+    assert.equal(sanitized.facts.length, 1);
+    assert.equal(sanitized.facts[0].value, 'A');
+    assert.deepEqual(sanitized.relationships, []);
+    assert.deepEqual(sanitized.backgrounds, []);
+
+    mergeExtraction(data, result, { ...meta, from: 4, to: 7, replayStoredExtraction: true });
+    assert.equal(data.relationships[0].dynamic, original.dynamic);
+    assert.ok(data.facts.some(fact => fact.value === 'A'));
+    assert.doesNotMatch(JSON.stringify(data), /SUPEREGO/);
+    assert.match(result.facts[0].value, /SUPEREGO/); // Don't rewrite the caller's snapshot.
+});
+
+test('previously saved panel records stay out of injected memory without deleting the source', () => {
+    const data = world();
+    const panel = 'Psyche = Yui | ID: protect the children | EGO: probe Mio | SUPEREGO: school rules';
+    data.facts = [
+        { id: 'panel-fact', subject: 'Yui', predicate: 'knowledge of Mio', value: panel, category: 'knowledge', persistence: 'persistent' },
+        { id: 'durable', subject: 'Yui', predicate: 'calls Mio', value: 'Mio-chan', category: 'address form', persistence: 'persistent' },
+    ];
+    data.relationships = [{ id: 'panel-pair', from: 'Yui', to: 'Mio', kind: 'student and teacher', dynamic: `Yui and Mio: ${panel}` }];
+    const { prompt } = buildMemoryPrompt(data, [{ is_user: true, mes: 'Yui asks Mio about school.' }], 4000, 'chat');
+    assert.match(prompt, /Mio-chan/);
+    assert.doesNotMatch(prompt, /Psyche|SUPEREGO/);
+    assert.equal(data.facts[0].value, panel);
+    assert.match(data.relationships[0].dynamic, /SUPEREGO/);
+});
+
 test('keeps attributed belief facts separate from established facts and from each other', () => {
     const target = world();
     const base = {

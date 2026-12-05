@@ -39,6 +39,7 @@ import { isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, R
 import { completedDetachedWorldIsNewer, detachedProgressNeedsRefresh, latestCompletedDetachedJob } from './detached-reconnect-policy.js?v=0.15.0-testing.30';
 import { isActiveState, latestSourceRange } from './state-lifecycle.js';
 import { temporalContext } from './temporal-anchors.js';
+import { withholdCopiedStatusPanelRecords } from './status-panel.js';
 import { resolveProfileThinkingMode } from './story-thinking.js?v=0.15.0-testing.30';
 import { stableStoryMessages } from './story-cadence.js?v=0.15.0-testing.30';
 import { compileRollingStorySnapshot } from './story-snapshot.js?v=0.15.0-testing.30';
@@ -231,6 +232,7 @@ function contextTerms(value) {
 }
 
 function extractionStateContext(world, messages) {
+    world = withholdCopiedStatusPanelRecords(world).result;
     const conversation = formatMessages(messages).toLocaleLowerCase();
     const conversationTerms = contextTerms(conversation);
     const rankedActive = (world?.states || []).filter(isActiveState).map(item => {

@@ -34,6 +34,24 @@ test('planning covers every record, reports unavailable sources, and does not mu
     assert.equal(plan.base.notes.length, 1);
 });
 
+test('recheck flags copied panels even when a model returns no changes', () => {
+    const data = world();
+    data.facts[0].value = 'Psyche = Alice | ID: protect children | EGO: probe Bob | SUPEREGO: loyalty';
+    const plan = planContinuityRecheck(data, messages, 'chat');
+    const batch = plan.batches[0];
+    const flagged = batch.entries.find(entry => entry.target.id === 'fact');
+    assert.deepEqual(flagged.structuralIssues, ['Copied status panel in value.']);
+    const untouched = validateRecheckResponse(data, batch, emptyReview(batch), new Set([0]));
+    assert.deepEqual(untouched.issues, [{ key: flagged.key, detail: 'Unresolved: Copied status panel in value.' }]);
+    const stillBad = validateRecheckResponse(data, batch, repair(batch, 'fact', { value: `Note: ${data.facts[0].value}` }), new Set([0]));
+    assert.equal(stillBad.changes.length, 0);
+    assert.match(stillBad.issues[0].detail, /Repair skipped/);
+    const corrected = validateRecheckResponse(data, batch, repair(batch), new Set([0]));
+    assert.equal(corrected.changes.length, 1);
+    assert.deepEqual(corrected.issues, []);
+    assert.match(data.facts[0].value, /Psyche/);
+});
+
 test('batching never samples records or clips an oversized source', () => {
     const data = world();
     data.facts = Array.from({ length: 100 }, (_, index) => ({ ...data.facts[0], id: `f${index}` }));
