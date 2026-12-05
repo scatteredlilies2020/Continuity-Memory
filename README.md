@@ -13,7 +13,7 @@ Continuity Memory automatically builds and updates memory for long SillyTavern c
 
 Memory processing runs in the background. If part of a chat has not been processed yet, those messages remain available as raw chat. Summaries and retrieval help with continuity, but they are not a perfect replacement for the original conversation.
 
-Background building still starts at eight stable pending messages. With the default eight-message Digest batch, replies wait for extraction only at 24 or more stable pending messages. Each saved chunk rechecks that threshold: once fewer than 24 remain, the reply proceeds while any remaining extraction, Chronicle work, and queued jobs continue in the background. Embedding retrieval separately requires at least 90% index coverage.
+Background building still starts at eight stable pending messages. With the default eight-message Digest batch, replies wait for extraction only at 24 or more stable pending messages. Each saved chunk rechecks that threshold: once fewer than 24 remain, the reply proceeds while any remaining extraction, Chronicle work, and queued jobs continue in the background. Embedding retrieval separately requires at least 90% index coverage, counted against the current memory: records that an index update begun from an earlier revision has already stored still count, so a memory change during an update does not hold the reply until the update restarts.
 
 Memory records history, not required behavior. Earlier refusals, agreements and knowledge apply at their recorded time; later play can change them. Recall shows knowledge with its source range and removes exact duplicate observations caused by changed character indices, while keeping the original stored history.
 

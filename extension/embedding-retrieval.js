@@ -18,6 +18,13 @@ const embeddingWorldNames = new Map();
 const syncTimers = new Map();
 const activeControllers = new Set();
 const activeRestartWaiters = new Set();
+// Hashes a running build knows are stored, by world id. An unchanged record
+// keeps its hash across revisions, so an older revision's progress can count
+// toward the current memory instead of holding replies until it restarts.
+const buildRecords = new Map();
+// Hashing every record is too slow to repeat on each runtime update while a
+// reply waits, so each memory revision's records are hashed once.
+const revisionRecords = new WeakMap();
 const VECTOR_REQUEST_TIMEOUT_MS = 45000;
 const EMBEDDING_INSERT_TIMEOUT_MS = 180000;
 const EMBEDDING_STALL_RESTART_DELAY_MS = 10000;
@@ -139,6 +146,25 @@ function indexSignature(world, provider) {
     return `${world?.id || ''}:${world?.revision ?? 0}:${provider.fingerprint}`;
 }
 
+function currentRecords(world) {
+    if (!world || typeof world !== 'object') return buildEmbeddingDocuments(world);
+    const cached = revisionRecords.get(world);
+    if (cached?.revision === world.revision) return cached.documents;
+    const documents = buildEmbeddingDocuments(world);
+    revisionRecords.set(world, { revision: world.revision, documents });
+    return documents;
+}
+
+// Coverage of records by a running build. Vectors stored through another
+// provider are never counted.
+function buildCoverage(world, provider, documents = currentRecords(world)) {
+    const stored = buildRecords.get(world.id);
+    if (!stored || stored.fingerprint !== provider.fingerprint) return null;
+    let indexed = 0;
+    for (const document of documents) if (stored.hashes.has(document.hash)) indexed++;
+    return { indexed, total: documents.length };
+}
+
 function setIndexStatus(patch) {
     // An old chat's in-flight build/check must not replace the active chat's
     // progress or publish its failure after a switch.
@@ -198,7 +224,10 @@ export async function inspectEmbeddingIndex(world, { signal } = {}) {
     if (activeWorldSyncs.has(world.id)) {
         const progress = runtime.embeddingIndex?.worldId === world.id ? runtime.embeddingIndex : {};
         const sameRevision = activeSyncs.get(indexSignature(world, provider)) === activeWorldSyncs.get(world.id);
-        return { ...progress, ...(!sameRevision ? { indexed: 0, existing: 0 } : {}),
+        // A build from an earlier revision still stores every unchanged record,
+        // so report its coverage of the current records instead of none.
+        const indexed = sameRevision ? null : buildCoverage(world, provider, documents)?.indexed || 0;
+        return { ...progress, ...(indexed === null ? {} : { indexed, existing: indexed, missing: documents.length - indexed }),
             status: 'syncing', provider: provider.label, total: documents.length, worldId: world.id };
     }
     const base = { ...provider.body, collectionId: collectionId(world.id) };
@@ -271,6 +300,7 @@ export async function ensureEmbeddingIndex(world, force = false, lockHeld = fals
 
     const controller = new AbortController();
     activeControllers.add(controller);
+    let stored = null;
     const operation = (async () => {
         const documents = buildEmbeddingDocuments(world);
         setIndexStatus({
@@ -290,6 +320,8 @@ export async function ensureEmbeddingIndex(world, force = false, lockHeld = fals
         if (!embeddingBuildAllowed()) return interruptedResult(world, provider);
         const desiredByHash = new Map(documents.map(document => [document.hash, document]));
         const savedHashes = [...new Set((Array.isArray(saved) ? saved : []).map(Number).filter(Number.isFinite))];
+        stored = { fingerprint: provider.fingerprint, hashes: new Set(savedHashes) };
+        buildRecords.set(world.id, stored);
         const stale = savedHashes.filter(hash => !desiredByHash.has(hash));
         const missing = documents.filter(document => !savedHashes.includes(document.hash));
         const batchSize = 40;
@@ -344,6 +376,7 @@ export async function ensureEmbeddingIndex(world, force = false, lockHeld = fals
                 });
             });
             if (!embeddingBuildAllowed()) return interruptedResult(world, provider);
+            for (const item of items) stored.hashes.add(item.hash);
             setIndexStatus({
                 status: 'syncing',
                 phase: `Completed embedding batch ${batch} of ${batches}`,
@@ -381,6 +414,7 @@ export async function ensureEmbeddingIndex(world, force = false, lockHeld = fals
             if (!embeddingBuildAllowed()) return interruptedResult(world, provider);
             await vectorRequest('delete', { ...base, hashes: stale }, controller.signal);
             if (!embeddingBuildAllowed()) return interruptedResult(world, provider);
+            for (const hash of stale) stored.hashes.delete(hash);
         for (const key of queryCache.keys()) if (key.startsWith(`${world.id}|`)) queryCache.delete(key);
         }
         syncedIndexes.set(world.id, signature);
@@ -395,6 +429,7 @@ export async function ensureEmbeddingIndex(world, force = false, lockHeld = fals
         activeControllers.delete(controller);
         activeSyncs.delete(signature);
         if (activeWorldSyncs.get(world.id) === operation) activeWorldSyncs.delete(world.id);
+        if (buildRecords.get(world.id) === stored) buildRecords.delete(world.id);
     });
     activeSyncs.set(signature, operation);
     activeWorldSyncs.set(world.id, operation);
@@ -442,11 +477,17 @@ export function getCachedEmbeddingMemory(world, messages) {
 }
 
 function generationEmbeddingCoverageReady(world) {
-    const signature = indexSignature(world, providerRequest(world));
+    const provider = providerRequest(world);
+    const signature = indexSignature(world, provider);
     if (syncedIndexes.get(world.id) === signature) return true;
     const active = activeWorldSyncs.get(world.id);
-    if (!active || activeSyncs.get(signature) !== active || runtime.embeddingIndex?.worldId !== world.id) return false;
-    return embeddingCoverageReady(runtime.embeddingIndex.indexed, runtime.embeddingIndex.total);
+    if (!active || runtime.embeddingIndex?.worldId !== world.id) return false;
+    if (activeSyncs.get(signature) === active) return embeddingCoverageReady(runtime.embeddingIndex.indexed, runtime.embeddingIndex.total);
+    // The build began from an earlier revision. Records it has already stored
+    // still cover the current memory, so count them instead of holding the
+    // reply until the build finishes and starts again for this revision.
+    const coverage = buildCoverage(world, provider);
+    return Boolean(coverage) && embeddingCoverageReady(coverage.indexed, coverage.total);
 }
 
 function waitForGenerationEmbeddingCoverage(world, work, signal) {

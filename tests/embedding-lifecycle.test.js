@@ -242,11 +242,88 @@ test('generation waits below 90%, queries at 90%, and leaves the build running t
         for (let i = 0; i < 2; i++) await api.queryEmbeddingMemory(memory, [{ mes: 'Current question' }], { onDispatch: () => { dispatches++; } });
         assert.equal(queries, 2, 'partial-index queries must not cache results while coverage grows');
         assert.equal(dispatches, 2);
-        await assert.rejects(api.queryEmbeddingMemory({ ...memory, revision: 2 }, [{ mes: 'New revision' }]),
-            error => error.code === 'CONTINUITY_EMBEDDING_INDEX_NOT_READY');
+        // An unchanged record keeps its hash, so the same partial index serves a newer revision.
+        await api.queryEmbeddingMemory({ ...memory, revision: 2 }, [{ mes: 'New revision' }]);
+        assert.equal(queries, 3, 'a newer revision with unchanged records must not wait for the build to restart');
     } finally { releaseLast.resolve(); await building; }
     assert.equal(runtime.embeddingIndex.indexed, 400);
     assert.equal(runtime.embeddingIndex.status, 'ready');
+});
+
+test('a reply is released during a superseded build once 90% of the current records are stored', async () => {
+    const ninthStarted = deferred(), releaseNinth = deferred(), lastStarted = deferred(), releaseLast = deferred();
+    const saved = new Set();
+    let inserts = 0, queries = 0;
+    // Memory gains 40 records while the index for the earlier revision is still building.
+    const memory = { ...world(), revision: 1, facts: Array.from({ length: 800 }, (_, i) => ({ id: `fact-${i}`, subject: `Actor ${i}`, predicate: 'owns', value: `Object ${i}` })) };
+    const current = { ...memory, revision: 2, facts: [...memory.facts,
+        ...Array.from({ length: 40 }, (_, i) => ({ id: `relic-${i}`, subject: `Actor ${i}`, predicate: 'holds', value: `Relic ${i}` }))] };
+    const { api, runtime } = harness(async (url, options) => {
+        if (url.endsWith('/list')) return json([...saved]);
+        if (url.endsWith('/query')) { queries++; return json({ metadata: [] }); }
+        inserts++;
+        if (inserts === 19) { ninthStarted.resolve(); await releaseNinth.promise; }
+        if (inserts === 20) { lastStarted.resolve(); await releaseLast.promise; }
+        for (const item of JSON.parse(options.body).items) saved.add(item.hash);
+        return json({ ok: true });
+    });
+    const building = api.ensureEmbeddingIndex(memory);
+    let ready = false;
+    let gate = null;
+    try {
+        await ninthStarted.promise;
+        gate = api.ensureGenerationEmbeddingIndex(current).then(() => { ready = true; });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(runtime.embeddingIndex.indexed, 720);
+        assert.equal(ready, false, '86% of the current records must keep the reply pending');
+        await assert.rejects(api.queryEmbeddingMemory(current, [{ mes: 'Current question' }]),
+            error => error.code === 'CONTINUITY_EMBEDDING_INDEX_NOT_READY');
+        releaseNinth.resolve();
+        await lastStarted.promise;
+        await within(gate);
+        assert.equal(runtime.embeddingIndex.status, 'syncing', 'the superseded build keeps running after the reply is released');
+        assert.equal(runtime.embeddingIndex.indexed, 760);
+        await api.queryEmbeddingMemory(current, [{ mes: 'Current question' }]);
+        assert.equal(queries, 1, 'the current revision is queried without waiting for the build to restart');
+        assert.equal(inserts, 20, 'catch-up must not start a duplicate build');
+    } finally { releaseNinth.resolve(); releaseLast.resolve(); await building; if (gate) await within(gate); }
+    assert.equal(runtime.embeddingIndex.status, 'ready');
+    // The build for the current revision then stores only the records it added.
+    const index = await api.ensureEmbeddingIndex(current);
+    assert.equal(index.status, 'ready');
+    assert.equal(index.total, 840);
+    assert.equal(index.added, 40);
+    assert.equal(index.removed, 0);
+    assert.equal(saved.size, 840);
+});
+
+test('records stored through another provider do not release a reply during a superseded build', async () => {
+    const started = deferred(), release = deferred();
+    const saved = new Set();
+    let inserts = 0;
+    const memory = { ...world(), revision: 1, facts: Array.from({ length: 400 }, (_, i) => ({ id: `fact-${i}`, subject: `Actor ${i}`, predicate: 'owns', value: `Object ${i}` })) };
+    const { api, settings } = harness(async (url, options) => {
+        if (url.endsWith('/list')) return json([...saved]);
+        inserts++;
+        if (inserts === 10) { started.resolve(); await release.promise; }
+        for (const item of JSON.parse(options.body).items) saved.add(item.hash);
+        return json({ ok: true });
+    });
+    const building = api.ensureEmbeddingIndex(memory);
+    const current = { ...memory, revision: 2 };
+    let gate = null;
+    try {
+        await started.promise;
+        await within(api.ensureGenerationEmbeddingIndex(current));
+        // The selected embedding model changed after the build began.
+        settings.embeddingProxyModel = 'other-model';
+        let ready = false;
+        gate = api.ensureGenerationEmbeddingIndex(current).then(() => { ready = true; });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(ready, false, 'vectors stored through the previous provider must not serve the newly selected one');
+        await assert.rejects(api.queryEmbeddingMemory(current, [{ mes: 'Current question' }]),
+            error => error.code === 'CONTINUITY_EMBEDDING_INDEX_NOT_READY');
+    } finally { release.resolve(); await building; if (gate) await within(gate); }
 });
 
 test('an inspection that finishes after a build starts cannot overwrite its progress', async () => {
