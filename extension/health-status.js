@@ -152,13 +152,18 @@ export function continuityHealth(state, settings, coverage = {}, now = Date.now(
         return result('warning', 'Retrying', message || 'CM is reconnecting automatically; completed sections are saved.', Boolean(problems.Connection));
     }
     if (state.processing || state.queue?.length || ['queued', 'processing'].includes(job?.status)) {
-        const lastProgress = Number(connection?.lastProgressAt) || Number(connection?.startedAt) || Date.parse(job?.startedAt);
-        const quietSeconds = Number.isFinite(lastProgress) ? Math.max(0, Math.floor((now - lastProgress) / 1000)) : 0;
+        // Between requests (for example, while saving a Digest), the job can
+        // still be active without a model idle timer. Never use the job's age.
+        const lastProgress = Number(connection?.lastProgressAt) || Number(connection?.startedAt);
+        const quietSeconds = Number.isFinite(lastProgress) && lastProgress > 0 ? Math.max(0, Math.floor((now - lastProgress) / 1000)) : 0;
         const idleTimeoutSeconds = Math.max(1, Number(settings.requestIdleTimeoutSeconds) || 600);
         // A slow route stays visible long before it is retried, so a long
         // timeout on an unstable connection does not look like a hang.
         if (quietSeconds >= Math.min(120, idleTimeoutSeconds)) {
-            return result('warning', 'No recent progress', `No model progress for ${quietSeconds}s. The pending section is preserved; CM retries if nothing arrives within ${idleTimeoutSeconds}s.`);
+            const retry = quietSeconds < idleTimeoutSeconds
+                ? `CM will retry after ${idleTimeoutSeconds}s of inactivity.`
+                : `The ${idleTimeoutSeconds}s request idle limit has passed; waiting for the next status update.`;
+            return result('warning', 'No recent progress', `No model progress for ${quietSeconds}s on this request. Saved sections are kept. ${retry}`);
         }
         const stage = job?.phase === 'chronicle' ? 'Promoting Chronicle'
             : connection?.phase === 'receiving' && !connection.outputCharacters ? 'Model thinking'

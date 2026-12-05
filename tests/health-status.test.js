@@ -395,10 +395,21 @@ test('a long no-progress timeout still warns early and says when it will retry',
     const { requestIdleTimeoutSeconds: ignored, ...automatic } = settings;
     let health = continuityHealth(state, automatic, {}, time + 121000);
     assert.equal(health.label, 'No recent progress');
-    assert.match(health.message, /within 600s/);
+    assert.match(health.message, /retry after 600s of inactivity/);
     // Nothing is retried before the timeout: the request is still running.
     assert.equal(state.memoryJob.status, 'processing');
     const short = continuityHealth(state, { ...settings, requestIdleTimeoutSeconds: 60 }, {}, time + 61000);
     assert.equal(short.label, 'No recent progress');
-    assert.match(short.message, /within 60s/);
+    assert.match(short.message, /60s request idle limit has passed/);
+});
+
+test('an old build without a model connection does not count as a stalled request', () => {
+    const startedAt = new Date(time).toISOString();
+    const now = time + 652000;
+    const job = { status: 'processing', startedAt, connection: null };
+    const build = connection => continuityHealth({ processing: true, memoryJob: { ...job, connection } }, settings, {}, now);
+    assert.equal(build(null).label, 'Building memory');
+    assert.equal(build({ phase: 'connecting', startedAt: now - 1000 }).label, 'Building memory');
+    assert.equal(build({ phase: 'connecting', startedAt: now - 121000 }).label, 'No recent progress');
+    assert.equal(build({ phase: 'receiving', startedAt: time, lastProgressAt: now - 1000 }).label, 'Model thinking');
 });
