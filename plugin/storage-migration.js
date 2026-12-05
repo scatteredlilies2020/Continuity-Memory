@@ -32,9 +32,12 @@ async function receiptOwner(dirs) {
     // birth time is left out on purpose: f2fs, the filesystem of Android's
     // /data, reports the latest change instead of the creation, so writing the
     // receipt into the directory would make every later owner differ.
-    const stat = await fs.lstat(dirs.root);
+    const stat = await fs.lstat(dirs.root, { bigint: true });
+    // Preserve existing hashes for safe integers, but never round large inode
+    // identifiers (common on Windows) into the same receipt owner.
+    const exactId = value => value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : String(value);
     return crypto.createHash('sha256').update(JSON.stringify([
-        os.hostname(), path.resolve(dirs.root), stat.dev, stat.ino,
+        os.hostname(), path.resolve(dirs.root), exactId(stat.dev), exactId(stat.ino),
     ])).digest('hex');
 }
 

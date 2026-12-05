@@ -199,7 +199,7 @@ export function recoverExplicitAddressFacts(result, world, messages) {
         evidence.set(key, value);
         return value;
     };
-    let recovered = 0;
+    let recovered = recoverNameSuffixedVocatives(result, evidenceWorld, messages);
     for (const text of strings) {
         if (!cue.test(text)) continue;
         const mentioned = entities
@@ -232,6 +232,66 @@ export function recoverExplicitAddressFacts(result, world, messages) {
                             recovered++;
                         }
                     }
+                }
+            }
+        }
+    }
+    return recovered;
+}
+
+// Recover a distinctive form directly from source even when the model leaves it
+// out of both Facts and the lean Digest. Do not guess the speaker from adjacent
+// narration or infer a recipient from a bare title.
+function recoverNameSuffixedVocatives(result, world, messages) {
+    const identities = new Map();
+    for (const entity of world.entities) {
+        for (const variant of entity.variants) {
+            const key = normalized(variant);
+            const names = identities.get(key) || new Set();
+            names.add(entity.name);
+            identities.set(key, names);
+        }
+    }
+    const uniqueName = value => {
+        const names = identities.get(normalized(value));
+        return names?.size === 1 ? [...names][0] : '';
+    };
+    const currentFacts = new Map(result.facts.map(item => [addressFactIdentity(item, world), item]));
+    const storedFacts = new Map((world.facts || []).map(item => [addressFactIdentity(item, world), item]));
+    const speechVerb = '(?:says?|said|asks?|asked|replies?|replied|calls?|called)';
+    const namePattern = "([\\p{L}][\\p{L}\\p{M}\\p{N}’' -]{0,63}?)";
+    const beforeTag = new RegExp(`(?:^|[.?!\\n])\\s*${namePattern}\\s+${speechVerb}\\s*[, :]?\\s*$`, 'iu');
+    const afterTag = new RegExp(`^\\s*[,—–-]?\\s*${namePattern}\\s+${speechVerb}\\b`, 'iu');
+    const invertedTag = new RegExp(`^\\s*[,—–-]?\\s*${speechVerb}\\s+${namePattern}(?=[,.!?;:\\n]|$)`, 'iu');
+    let recovered = 0;
+    for (const message of messages) {
+        if (message?.is_system) continue;
+        const text = splitScenarioNotes(message)?.inWorld ?? String(message?.text ?? message?.mes ?? '');
+        const player = message?.isUser && (uniqueName(message.name) || '');
+        for (const { segment, start, end } of quotedSpeechOccurrences(text)) {
+            const forms = segment.matchAll(/(?<![\p{L}\p{N}-])([\p{L}\p{N}][\p{L}\p{M}\p{N}’'-]{0,63})[-‐‑](?:chan|kun|san|sama|sensei|senpai|sempai|dono)(?![\p{L}\p{N}-])/giu);
+            for (const [form, name] of forms) {
+                const addressee = uniqueName(name);
+                if (!addressee || !isVocativeUse(segment, form)) continue;
+                const before = text.slice(Math.max(0, start - 100), start);
+                const after = text.slice(end, end + 100);
+                const namedSpeakers = new Set([before.match(beforeTag), after.match(afterTag), after.match(invertedTag)]
+                    .filter(Boolean).map(([, name]) => normalized(name) === 'i' ? player : uniqueName(name)));
+                const speaker = namedSpeakers.size
+                    ? namedSpeakers.size === 1 && [...namedSpeakers][0]
+                    : player && !text.slice(0, start).trim() && player;
+                if (!speaker || speaker === addressee) continue;
+                const candidate = { subject: speaker, predicate: `calls ${addressee}`, category: 'form of address' };
+                if (!hasVocativeAddressEvidence(candidate, form, [message], world)) continue;
+                const identity = addressFactIdentity(candidate, world);
+                const existing = currentFacts.get(identity);
+                if (existing) {
+                    existing.value = mergeAddressValues(existing.value, form);
+                } else if (!addressValueSet(storedFacts.get(identity)?.value).has(normalized(form))) {
+                    const fact = { ...candidate, targetId: storedFacts.get(identity)?.id || '', value: form, importance: 2, persistence: 'recurring' };
+                    result.facts.push(fact);
+                    currentFacts.set(identity, fact);
+                    recovered++;
                 }
             }
         }

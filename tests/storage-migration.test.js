@@ -178,7 +178,7 @@ test('a storage directory whose reported birth time changes keeps its completed 
         const stat = await originalStat.call(this, file, ...args);
         if (file !== dirs.root) return stat;
         const moved = Object.create(Object.getPrototypeOf(stat), Object.getOwnPropertyDescriptors(stat));
-        moved.birthtimeMs += 60000;
+        moved.birthtimeMs += typeof stat.birthtimeMs === 'bigint' ? 60000n : 60000;
         return moved;
     });
     t.mock.method(fs, 'readdir', () => { throw new Error('A changed birth time must not force a storage scan'); });
@@ -192,18 +192,20 @@ test('a storage directory whose reported birth time changes keeps its completed 
 test('a completed receipt from a different storage directory is never trusted', async t => {
     const { dirs } = await fixture(t);
     const seeded = await seedVector(dirs, 'replaced_directory');
-    assert.equal((await restartedSweep(dirs)).receipt.saved, true);
-    // A deleted and recreated directory is a different inode, even at the same path.
+    // Adjacent inode IDs must stay distinct even above Number.MAX_SAFE_INTEGER.
     const originalStat = fs.lstat;
     const originalRead = fs.readFile;
+    let inode = 2n ** 58n;
     let reads = 0;
     t.mock.method(fs, 'lstat', async function(file, ...args) {
         const stat = await originalStat.call(this, file, ...args);
         if (file !== dirs.root) return stat;
         const replaced = Object.create(Object.getPrototypeOf(stat), Object.getOwnPropertyDescriptors(stat));
-        replaced.ino = stat.ino + 1;
+        replaced.ino = typeof stat.ino === 'bigint' ? inode : Number(inode);
         return replaced;
     });
+    assert.equal((await restartedSweep(dirs)).receipt.saved, true);
+    inode += 1n;
     t.mock.method(fs, 'readFile', function(file, ...args) {
         if (file === seeded.file) reads++;
         return originalRead.call(this, file, ...args);

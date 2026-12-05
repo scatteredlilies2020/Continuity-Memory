@@ -1259,6 +1259,28 @@ test('a title used at the start of direct speech remains a valid address', () =>
     assert.equal(result.facts[0].value, 'Captain');
 });
 
+test('distinctive sourced vocatives become address facts even when omitted from a lean Digest', () => {
+    const result = extraction();
+    result.sceneCapsule = { beats: ['The party speaks over a magical link.'] };
+    const world = {
+        entities: ['Elara', 'Frieren', 'Fern', 'Stark'].map(name => ({ name, aliases: [] })),
+        facts: [], states: [], relationships: [], threads: [], backgrounds: [],
+    };
+    sanitizeReconciliationMetadata(result, world, [
+        { name: 'Elara', isUser: true, text: '"Hi Frieren-sensei, can you hear me?"' },
+        { name: 'Narrator', text: '"Elara-chan, we can hear you," Fern says.' },
+        { name: 'Narrator', text: 'Stark says, "Elara-chan, how are you?"' },
+        { name: 'Narrator', text: 'Fern reads the note to herself. "Frieren-sama."' },
+        { name: 'Elara', isUser: true, text: 'OOC: What if Fern says, "Elara-sama, please wait?"' },
+        { name: 'Elara', isUser: true, text: 'I speak to Fern about Stark-kun.' },
+    ]);
+    assert.deepEqual(result.facts.map(({ subject, predicate, value }) => [subject, predicate, value]), [
+        ['Elara', 'calls Frieren', 'Frieren-sensei'],
+        ['Fern', 'calls Elara', 'Elara-chan'],
+        ['Stark', 'calls Elara', 'Elara-chan'],
+    ]);
+});
+
 test('unquoted user dialogue can establish a direct address', () => {
     const result = extraction();
     result.facts.push({

@@ -146,7 +146,7 @@ export const extractionSchema = {
                 },
             },
         },
-        chronicleEntry: { type: 'string', minLength: 2, pattern: '\\S', description: 'A source-supported narrative account, never a single letter, punctuation, or blank placeholder. Use complete prose even for a short excerpt.' },
+        chronicleEntry: { type: 'string', minLength: 2, description: 'A source-supported narrative account, never a single letter, punctuation, or blank placeholder. Use complete prose even for a short excerpt.' },
     },
 };
 
@@ -155,10 +155,10 @@ export const chronicleParentSchema = {
     additionalProperties: false,
     required: ['title', 'storyTime', 'participants', 'summary', 'turningPoints', 'emotionalArc', 'closingState', 'openThreads', 'importance'],
     properties: {
-        title: { type: 'string', minLength: 2, pattern: '\\S' },
+        title: { type: 'string', minLength: 2 },
         storyTime: { type: 'string' },
         participants: { type: 'array', items: { type: 'string' } },
-        summary: { type: 'string', minLength: 2, pattern: '\\S', description: 'A source-supported account in complete prose, never a single letter, punctuation, or blank placeholder. Do not pad to satisfy validation.' },
+        summary: { type: 'string', minLength: 2, description: 'A source-supported account in complete prose, never a single letter, punctuation, or blank placeholder. Do not pad to satisfy validation.' },
         turningPoints: { type: 'array', items: { type: 'string' }, maxItems: 8 },
         emotionalArc: { type: 'string' },
         closingState: { type: 'string' },
@@ -183,8 +183,14 @@ const requiredText = {
     backgrounds: ['topic', 'summary'],
 };
 const nonblank = value => typeof value === 'string' && /\S/u.test(value);
+const singleCharacter = value => typeof value === 'string' && /^\S$/u.test(value.trim());
+const completeProseFields = { identityResolutions: 'evidence', recordMerges: 'evidence', relationships: 'dynamic',
+    events: 'summary', threads: 'detail', backgrounds: 'summary' };
+// Some constrained decoders full-match a schema pattern instead of searching
+// inside the string. A bare \S there can generate exactly one character per
+// lore field. Keep whitespace and content checks in the runtime validator.
 for (const [category, fields] of Object.entries(requiredText)) {
-    for (const field of fields) Object.assign(extractionSchema.properties[category].items.properties[field], { minLength: 1, pattern: '\\S' });
+    for (const field of fields) extractionSchema.properties[category].items.properties[field].minLength = 1;
 }
 extractionSchema.properties.states.items.properties.value.description = 'Nonblank supported value for set; empty is allowed only for clear.';
 extractionSchema.properties.recordMerges.items.properties.duplicateIds.minItems = 1;
@@ -279,10 +285,21 @@ export function assertCompleteExtractionRecords(result) {
     for (const [category, fields] of Object.entries(requiredText)) {
         if (!Array.isArray(result?.[category])) continue; // Shape and legacy migrations are checked by the caller.
         result[category].forEach((record, index) => {
+            const shortFields = [];
             for (const field of fields) {
                 // Legacy relationships can carry their prose as description.
                 const value = category === 'relationships' && field === 'dynamic' && record?.dynamic === undefined ? record?.description : record?.[field];
                 if (!nonblank(value)) problems.push(`${category}[${index}].${field}`);
+                if (singleCharacter(value)) shortFields.push(field);
+            }
+            // One-character names, numeric values, and letter codes can be
+            // legitimate. Multiple shrunk fields or shrunk prose cannot carry
+            // a complete structured observation.
+            if (shortFields.includes(completeProseFields[category])
+                || (category === 'entities' && shortFields.includes('type'))
+                || (category === 'facts' && shortFields.includes('predicate') && shortFields.length >= 2)
+                || (category === 'states' && shortFields.includes('attribute') && (shortFields.includes('subject') || singleCharacter(record?.value)))) {
+                problems.push(`${category}[${index}] has single-character placeholders in ${shortFields.join(', ')}`);
             }
             if (category === 'states' && record?.operation !== 'clear' && !nonblank(record?.value)) problems.push(`${category}[${index}].value (set)`);
             if (category === 'recordMerges' && (!Array.isArray(record?.duplicateIds) || !record.duplicateIds.length || !record.duplicateIds.every(nonblank))) problems.push(`${category}[${index}].duplicateIds`);

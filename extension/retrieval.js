@@ -442,6 +442,25 @@ function retrievalProfile(world, recentMessages, expandedTerms) {
     for (const term of speaker) {
         if (queryTermVariants(term, true).some(variant => identityVocabulary.has(variant))) identityFocus.add(term);
     }
+    // Address conventions are useful on ordinary dialogue turns too. The
+    // player's name is usually in metadata, not in the other character's line.
+    // Pair it only with explicitly named counterparts in the immediate reply.
+    const previousReply = latestUser.is_user === true
+        ? recent.slice(0, recent.lastIndexOf(latestUser)).reverse().find(message => message && !message.is_user && !message.is_system)
+        : null;
+    const playerNames = new Set([latestUser?.name, ...resolvedIdentities(world, [latestUser?.name]).map(entity => entity.name)]
+        .map(value => plain(value).toLocaleLowerCase()).filter(Boolean));
+    const previousReplyTokens = tokenList(retrievalMessageText(previousReply));
+    const previousReplyNames = new Set(resolvedIdentities(world, [retrievalMessageText(previousReply)])
+        .map(entity => plain(entity.name).toLocaleLowerCase()));
+    const recentPlayerAddressMatch = item => {
+        if (!previousReplyTokens.length) return false;
+        const speaker = plain(item?.subject).toLocaleLowerCase();
+        const addressee = plain(addressFactAddressee(item)).toLocaleLowerCase();
+        const counterpart = playerNames.has(speaker) ? addressee : playerNames.has(addressee) ? speaker : '';
+        return Boolean(counterpart && !playerNames.has(counterpart)
+            && (previousReplyNames.has(counterpart) || containsTokenSequence(previousReplyTokens, tokenList(counterpart))));
+    };
     const focus = new Set([...direct, ...expanded]);
     const documentCount = Math.max(1, corpus.records.length);
     const averageFieldLengths = corpus.averageFieldLengths;
@@ -456,6 +475,7 @@ function retrievalProfile(world, recentMessages, expandedTerms) {
         recentIdentityGroups: recentIdentityGroups.filter(group => group.every(term => recentIdentityFocus.has(term))),
         focus,
         identityFocus,
+        recentPlayerAddressMatch,
         documentCount,
         documentFrequency,
         averageFieldLengths,
@@ -801,12 +821,13 @@ function rank(items, query, extra = () => 0, category = '', semanticRanks = new 
             ? directPairedIdentityMatch || (directMatch && addressDirectContentMatch)
             : passageDirectMatch || directIdentityCentral;
         const expandedEligible = isAddressFact(item)
-            ? (coherentMatch || compactMatch) && addressExpandedContentMatch
+            ? (coherentMatch || compactMatch) && (addressExpandedContentMatch || expandedPairedIdentityMatch)
             : passageExpandedMatch || expandedIdentityCentral;
         const contextual = (category === 'capsule' ? localizedPassages : [stats])
             .map(passage => contextualEvidence(passage, profile))
             .sort((a, b) => b.score - a.score)[0] || { score: 0, terms: [] };
-        const contextEligible = contextual.score > 0 && (!isAddressFact(item)
+        const recentPlayerAddressMatch = isAddressFact(item) && profile.recentPlayerAddressMatch?.(item);
+        const contextEligible = recentPlayerAddressMatch || contextual.score > 0 && (!isAddressFact(item)
             || (profile.contextGroups || []).some(group => pairedIdentityMatch(item, group, true)));
         const vectorPosition = semanticRank(semanticRanks, category, item);
         const semanticEligible = vectorPosition > 0 && (directEligible || expandedEligible || contextEligible
@@ -841,7 +862,7 @@ function rank(items, query, extra = () => 0, category = '', semanticRanks = new 
             directEligible,
             expandedEligible,
             contextEligible,
-            contextScore: contextEligible ? contextual.score : 0,
+            contextScore: contextEligible ? Math.max(contextual.score, recentPlayerAddressMatch ? 0.5 : 0) : 0,
             contextualMatches: contextEligible ? contextual.terms : [],
             passageLocalized: category === 'capsule',
             weakDirectEvidenceKey,
@@ -1599,7 +1620,7 @@ export function buildMemoryPrompt(world, recentMessages, budgetTokens = 2500, ch
     const addressMatches = takeMatches('Addresses', 'fact', availableFacts.filter(isAddressFact), 12, () => 12);
     const addressForms = addressMatches
         .map(({ item }) => `${plain(item.subject)}→${plain(addressFactAddressee(item))}: ${plain(item.value)}`);
-    addSection('Addresses', addressForms.length ? [{ text: `- ${addressForms.join(' | ')}`,
+    addSection('Addresses', addressForms.length ? [{ text: `- Keep these exact speaker → addressee forms unless the chat establishes a change: ${addressForms.join(' | ')}`,
         provides: addressMatches.map(({ item }) => memoryRowKey('fact', item)) }] : []);
 
     const correctionRecords = world.corrections || [];

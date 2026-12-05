@@ -83,12 +83,31 @@ for (const field of ['subject', 'predicate', 'value', 'category']) {
         const before = structuredClone(result);
         assert.throws(() => assertCompleteExtractionRecords(result), { code: 'CM_INCOMPLETE_RECORDS' });
         assert.deepEqual(result, before);
-        assert.equal(extractionSchema.properties.facts.items.properties[field].pattern, '\\S');
+        const wireField = extractionSchema.properties.facts.items.properties[field];
+        assert.equal(wireField.minLength, 1);
+        assert.equal(wireField.pattern, undefined);
     });
 }
 test('empty categories and unknown optional details remain valid', () => {
     assertCompleteExtractionRecords({ entities: [], facts: [fact], states: [], relationships: [], events: [], threads: [], backgrounds: [] });
     assertCompleteExtractionRecords({ entities: [{ name: 'Alice', type: 'person', description: '', characterProfile: { roleBackground: [], ageDemographics: [], appearance: [], personalityQuirks: [] } }], events: [{ title: 'Tea', summary: 'Alice makes tea.', storyTime: '', location: '', consequences: '' }] });
+});
+test('extractor rejects the one-character field pattern without forbidding real short values', () => {
+    for (const [category, record] of Object.entries({
+        entities: { name: 'E', type: 'p' },
+        facts: { subject: 'E', predicate: 'c', value: 'F', category: 'r' },
+        states: { subject: 'E', attribute: 'a', value: 'v', operation: 'set' },
+        relationships: { from: 'E', to: 'F', dynamic: 'm' },
+        events: { title: 'T', summary: 'h' },
+        threads: { title: 'P', detail: 'd' },
+        backgrounds: { topic: 'R', summary: 'z' },
+    })) assert.throws(() => assertCompleteExtractionRecords({ [category]: [record] }), /single-character placeholders/);
+    assert.doesNotThrow(() => assertCompleteExtractionRecords({
+        entities: [{ name: 'E', type: 'person' }],
+        facts: [{ subject: 'E', predicate: 'backup key code', category: 'security', value: 'F' }],
+        states: [{ subject: 'E', attribute: 'carried keys', value: '1', operation: 'set' }],
+        relationships: [{ from: 'E', to: 'F', dynamic: 'F only opens the portal with E’s permission.' }],
+    }));
 });
 test('clear remains explicit and blank set cannot erase a state', () => {
     const state = { subject: 'Alice', attribute: 'carrying', value: '', previous: '' };

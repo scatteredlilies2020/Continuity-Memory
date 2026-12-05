@@ -253,6 +253,29 @@ test('one multiword addressee does not retrieve every speaker address', () => {
     assert.deepEqual(selections(nickname, 'Addresses').map(item => item.id), ['samael-subaru']);
 });
 
+test('address facts reach a short player reply without a Chronicle or repetition of the names', () => {
+    const target = world({
+        entities: [{ name: 'Elara Vale', aliases: ['Elara'] }],
+        facts: [
+            { id: 'elara-frieren', subject: 'Elara Vale', predicate: 'calls Frieren', category: 'form of address', value: 'Frieren-sensei' },
+            { id: 'fern-elara', subject: 'Fern', predicate: 'calls Elara Vale', category: 'form of address', value: 'Elara-chan' },
+            { id: 'stark-elara', subject: 'Stark', predicate: 'calls Elara Vale', category: 'form of address', value: 'Elara-chan' },
+            { id: 'other-elara', subject: 'Mira', predicate: 'calls Elara Vale', category: 'form of address', value: 'Miss Elara' },
+        ],
+    });
+    const messages = [
+        { name: 'Narrator', mes: 'Mira is in another town.' },
+        { name: 'Narrator', mes: 'Frieren opens the link. Fern and Stark step into view.' },
+        { name: 'Elara', is_user: true, mes: 'Good morning.' },
+    ];
+    const result = buildMemoryPrompt(target, messages, 128, '', [], '', new Map(), { includeStorySoFar: false });
+    assert.deepEqual(new Set(selections(result, 'Addresses').map(item => item.id)),
+        new Set(['elara-frieren', 'fern-elara', 'stark-elara']));
+    assert.match(result.prompt, /Keep these exact speaker → addressee forms unless the chat establishes a change/);
+    assert.match(result.prompt, /Fern→Elara Vale: Elara-chan/);
+    assert.doesNotMatch(result.prompt, /Miss Elara/);
+});
+
 test('local retrieval handles a unique term and ordinary English morphology without AI', () => {
     const target = world({
         events: [event('harrowing', 'The Harrowing', 'The ordeal ended at dawn.')],
@@ -264,6 +287,18 @@ test('local retrieval handles a unique term and ordinary English morphology with
 
     const morphology = buildMemoryPrompt(target, user('What about the rehearsal?'), 2000);
     assert.deepEqual(selections(morphology, 'Supporting memories').map(item => item.id), ['rehearsal']);
+});
+
+test('lorebook facts preserve a standing rule and its exception without a Chronicle', () => {
+    const target = world({ facts: [
+        { id: 'threshold', subject: 'Glass Gate', predicate: 'entry rule', category: 'standing rule',
+            value: 'The Glass Gate opens only at dawn unless Fern brings the silver seal.' },
+        { id: 'unrelated', subject: 'Northern Library', predicate: 'opening hours', category: 'standing rule',
+            value: 'The librarian closes the Northern Library after sundown.' },
+    ] });
+    const result = buildMemoryPrompt(target, user('What is the entry rule for the Glass Gate?'), 350, '', [], '', new Map(), { includeStorySoFar: false });
+    assert.equal(selections(result, 'Facts')[0]?.id, 'threshold');
+    assert.match(result.prompt, /only at dawn unless Fern brings the silver seal/);
 });
 
 test('supporting observations are not forced into unrelated topics', () => {
