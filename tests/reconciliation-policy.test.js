@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { EXTRACTION_VERSION } from '../extension/coverage.js';
+import { sanitizeStructuredCharacterProfiles } from '../extension/reconciliation-policy.js';
 import { addressFactIdentity, applySourceAttributionFailClosed, canonicalFactReference, enrichEntityDescriptionsFromEstablishedFacts, ensureSceneCapsuleEpistemicCoverage, entityIsPersonLike, entityTypesAreCompatible, hasSelfAddressEvidence, mergeAddressValues, normalizeKnowledgeHolderContamination, reconcileResolvedIdentityThreads, reconciliationTargetIsCompatible, recoverRelationshipBackedEntityDescriptions, removeInvalidAddressFacts, removeInvalidStoredAddressFacts, sanitizeReconciliationMetadata } from '../extension/reconciliation-policy.js';
 
 function extraction() {
@@ -3655,6 +3657,40 @@ test('relationship fallback never copies a subject clause into the object partic
 
     assert.match(result.entities[0].description, /^Lucas Alcazar captured/iu);
     assert.doesNotMatch(result.entities[1].description, /^Lucas Alcazar captured/iu);
+});
+
+test('character profiles keep the owner’s age but not nearby named characters’ roles', () => {
+    const result = extraction();
+    const description = 'Role/background: Severus Snape is Potions Master, Filius Flitwick is Charms Master; Age/demographics: 15 years old.';
+    result.entities.push({ name: 'Elara Honda', type: 'person', aliases: [], description });
+    const messages = [{ name: 'Narrator', isUser: false,
+        text: 'Elara Honda is 15 years old, Severus Snape is Potions Master and Filius Flitwick is Charms Master.' }];
+
+    sanitizeStructuredCharacterProfiles(result, { entities: [{ ...result.entities[0], profileValidationVersion: EXTRACTION_VERSION }] }, messages);
+
+    assert.equal(result.entities[0].description, 'Age/demographics: 15 years old.');
+    assert.deepEqual(result.entities[0].profile, { ageDemographics: ['15 years old'] });
+});
+
+test('profile evidence stops at a new named subject even when the proposed traits omit that name', () => {
+    const result = extraction();
+    result.entities.push({ name: 'Mara Vale', type: 'person', aliases: [],
+        description: 'Role/background: captain; Age/demographics: 16 years old; Appearance: silver hair.' });
+    const world = { entities: [{ name: 'Niko Arden', type: 'person', aliases: ['Niko'] }] };
+    const messages = [{ name: 'Narrator', text: 'Mara Vale is a captain, Niko is 16 years old and has silver hair.' }];
+
+    sanitizeStructuredCharacterProfiles(result, world, messages);
+
+    assert.deepEqual(result.entities[0].profile, { roleBackground: ['captain'] });
+});
+
+test('a role fact tagged with the wrong owner does not fill that entity’s biography', () => {
+    const result = extraction();
+    result.entities.push({ name: 'Elara Honda', type: 'person', aliases: [], description: 'Age/demographics: 15 years old.' });
+    result.facts.push({ subject: 'Elara Honda', predicate: 'role', value: 'Severus Snape is Potions Master.', category: 'role', importance: 5 });
+
+    assert.equal(enrichEntityDescriptionsFromEstablishedFacts(result, {}), 0);
+    assert.equal(result.entities[0].description, 'Age/demographics: 15 years old.');
 });
 
 test('role facts enrich entity biographies as complete grammatical sentences', () => {

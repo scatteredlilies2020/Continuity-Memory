@@ -53,6 +53,36 @@ async function call(handler, root, { body = {}, params = {}, query = {}, headers
     return { status, payload };
 }
 
+test('Digest delta commits survive duplicate submissions and serialize with ordinary revision-checked writes', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-digest-delta-'));
+    t.after(async () => {
+        await waitForStorageMaintenance({ root: path.join(root, 'continuity-memory') });
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const router = mockRouter();
+    await init(router, { syncExtension: false });
+    const { payload: { world } } = await call(router.routes.get('POST /worlds'), root, { body: { name: 'Digest delta' } });
+    const params = { id: world.id };
+    const commit = body => call(router.routes.get('POST /worlds/:id/digest-commits'), root, { params, body: structuredClone(body) });
+    const body = {
+        commitId: '6d865e3d-6e24-4c69-b615-381fa36a6d1e',
+        result: { chronicleEntry: 'Alice made tea.', sceneCapsule: { title: 'Tea', beats: ['Alice made tea.'] } },
+        meta: { chatKey: 'character:0:chat:test', from: 0, to: 0, messageFingerprints: [{ index: 0, fingerprint: 'first' }] },
+    };
+    assert.equal((await commit({ ...body, meta: { ...body.meta, from: -1 } })).status, 400);
+    const responses = await Promise.all([commit(body), commit(body)]);
+    for (const response of responses) {
+        assert.equal(response.status, 200, response.payload?.error);
+        assert.equal(response.payload.world.revision, world.revision + 1);
+        assert.equal(response.payload.world.extractions.length, 1);
+        assert.equal(response.payload.world.sources[body.meta.chatKey].processedMessages[0].fingerprint, 'first');
+    }
+    const stale = await call(router.routes.get('PUT /worlds/:id'), root, { params, body: world });
+    assert.equal(stale.status, 409);
+    const stored = await call(router.routes.get('GET /worlds/:id'), root, { params });
+    assert.equal(stored.payload.world.extractions[0].digestCommitId, body.commitId);
+});
+
 // A fixed number of polls is a race on a slow or busy machine: saving Digest and
 // Chronicle shards legitimately takes longer there. Wait on time instead.
 async function settledJob(router, root, jobId, { timeoutMs = 20000 } = {}) {

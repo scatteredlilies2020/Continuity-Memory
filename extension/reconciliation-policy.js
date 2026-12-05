@@ -3531,7 +3531,7 @@ function characterProfilePronounLed(segment) {
     return /^(?:[\s*“”"'‘’([{]*)(?:he|she|they|his|her|their)\b/iu.test(cleanText(segment));
 }
 
-function characterProfileEvidenceWindows(entity, objectiveSequences, people) {
+function characterProfileEvidenceWindows(entity, objectiveSequences, people, knownNames) {
     const variants = [entity?.name, ...(entity?.aliases || [])].map(cleanText).filter(Boolean);
     const otherPeople = people.filter(person => normalized(person?.name) !== normalized(entity?.name));
     const windows = [];
@@ -3552,7 +3552,8 @@ function characterProfileEvidenceWindows(entity, objectiveSequences, people) {
                     // An object mention such as "nearly hit the seneschal"
                     // does not transfer ownership. Stop only when another
                     // known person is the grammatical subject.
-                    if (!segments[prior] || otherPeople.some(person => characterProfileHasExplicitSubject(segments[prior], person))) break;
+                    if (!segments[prior] || profileClauseNamesDifferentSubject(segments[prior], entity, knownNames)
+                        || otherPeople.some(person => characterProfileHasExplicitSubject(segments[prior], person))) break;
                     start = prior;
                     windows.push(segments.slice(start, index + 1).join(' '));
                 }
@@ -3595,6 +3596,61 @@ function characterProfileDetailSupported(detail, entity, existing, objectiveWind
     if (existing && !Object.keys(storedEntityProfile(existing)).length
         && characterProfileSupportCount(terms, cleanText(existing?.description)) >= threshold) return true;
     return objectiveWindows.some(window => characterProfileSupportCount(terms, window) >= threshold);
+}
+
+const PROFILE_NAMED_SUBJECT = /^(?:OOC:\s*)?[\s*“”"'‘’([{]*(\p{Lu}[\p{L}\p{M}'’.-]*(?:\s+\p{Lu}[\p{L}\p{M}'’.-]*)*)(?:\s+(?:is|are|was|were|has|had|became|remains?|serves?|served|works?|worked|teaches?|taught|leads?|led|holds?|held|joined|stutters?|stammers?)\b|(?<=[’']s)\s+(?:age|eyes?|ears?|hair|face|skin|voice|height|build|role|background)\s+(?:is|are|was|were)\b)/u;
+
+export function characterProfileKnownNames(people) {
+    return new Set(people.filter(person => entityIsPersonLike(person?.type))
+        .flatMap(person => [person.name, ...(person.aliases || [])]).map(normalized).filter(Boolean));
+}
+
+function profileNamedSubject(detail, knownNames) {
+    const subject = cleanText(String(detail ?? '').slice(0, 180)).match(PROFILE_NAMED_SUBJECT)?.[1]?.replace(/[’']s$/u, '');
+    if (!subject) return null;
+    const full = normalized(subject);
+    const bare = normalized(subject.replace(/^(?:(?:Professor|Doctor|Dr\.|Mr\.|Mrs\.|Ms\.|Sir|Dame|Lord|Lady|Captain|Commander|(?:Jedi|Sith) Master)\s+)+/u, ''));
+    return bare.includes(' ') || knownNames?.has(full) || knownNames?.has(bare) ? [full, bare] : null;
+}
+
+function profileClauseNamesDifferentSubject(detail, entity, knownNames) {
+    // A nearby sentence can contain several people's roles. Word overlap
+    // with an owner-bound evidence window (or a prior profile) isn't enough
+    // to turn an explicitly named person's role into the owner's biography.
+    const subject = profileNamedSubject(detail, knownNames);
+    return Boolean(subject && ![entity?.name, ...(entity?.aliases || [])].some(owner => subject.includes(normalized(owner))));
+}
+
+function splitAtNamedProfileAssertions(value, knownNames) {
+    const clauses = [];
+    let start = 0;
+    for (const separator of value.matchAll(/\s*(?:[,;]|\b(?:and|but|while|whereas)\b)\s*/giu)) {
+        const next = separator.index + separator[0].length;
+        // Preserve lists and relational phrases; only cut at a fresh subject
+        // and predicate, not at a name that merely appears in the sentence.
+        if (!profileNamedSubject(value.slice(next), knownNames)) continue;
+        const owned = value.slice(start, separator.index).replace(/\s*[,;]\s*$/u, '');
+        if (owned) clauses.push(owned);
+        start = next;
+    }
+    clauses.push(value.slice(start));
+    return clauses;
+}
+
+export function removeForeignCharacterProfileDetails(profile, entity, knownNames) {
+    if (!Object.keys(profile).length) return profile;
+    const safe = {};
+    let changed = false;
+    for (const [key, details] of Object.entries(profile)) {
+        for (const detail of details) {
+            const clauses = splitAtNamedProfileAssertions(detail, knownNames);
+            if (clauses.some(clause => profileClauseNamesDifferentSubject(clause, entity, knownNames))) {
+                changed = true;
+                (safe[key] ||= []).push(...clauses.filter(clause => !profileClauseNamesDifferentSubject(clause, entity, knownNames)));
+            } else (safe[key] ||= []).push(detail);
+        }
+    }
+    return changed ? normalizeEntityProfile(safe) : profile;
 }
 
 function mergeCharacterProfileDetails(priorValue, incomingDetails) {
@@ -3676,10 +3732,10 @@ function qualifiedRelationshipRoleEvidence(entityName, relationship) {
     return { roles, family, nameIsSenior, nameIsJunior };
 }
 
-function canonicalRecordProfileRoles(entity, result, world, messages) {
+function canonicalRecordProfileRoles(entity, result, world, messages, knownNames) {
     const roles = [];
     const add = value => {
-        const role = cleanText(value)
+        const role = splitAtNamedProfileAssertions(cleanText(value), knownNames)[0]
             .split(/\b(?:although|as far as|because|even though|though|unless|until|whereas|while)\b/iu)[0]
             .replace(/^(?:a|an|the)\s+/iu, '').replace(/[;,.:\s]+$/gu, '');
         if (role && durableCharacterProfileDetail('roleBackground', role)
@@ -3713,6 +3769,8 @@ function canonicalRecordProfileRoles(entity, result, world, messages) {
             // what they know or believe belongs to the topic, not the holder.
             || /(?:^|\b)(?:belief|claim|knowledge|perspective|rumou?r|speculation)(?:\b|$)/iu.test(factTaxonomy)
             || normalized(fact?.persistence) === 'temporary') continue;
+        if (splitAtNamedProfileAssertions(cleanText(fact?.value), knownNames)
+            .some(clause => profileClauseNamesDifferentSubject(clause, entity, knownNames))) continue;
         const evidence = `${cleanText(fact?.predicate)}. ${cleanText(fact?.value)}`;
         if (!stored && sourceOnlySubjective(`${name} ${evidence}`, messages)) continue;
         if (/\b(?:held|had|occupied|served on)\b[^.!?]{0,60}\bCouncil\s+seat\b/iu.test(evidence)
@@ -3726,7 +3784,7 @@ function canonicalRecordProfileRoles(entity, result, world, messages) {
     return roles;
 }
 
-function sourceDerivedCharacterProfile(entity, objectiveWindows, messages, result, world) {
+function sourceDerivedCharacterProfile(entity, objectiveWindows, messages, result, world, knownNames) {
     const derived = { roleBackground: [], ageDemographics: [], appearance: [], personalityQuirks: [] };
     const add = (field, detail) => {
         const value = cleanText(detail)
@@ -3769,7 +3827,7 @@ function sourceDerivedCharacterProfile(entity, objectiveWindows, messages, resul
     for (const message of messages || []) {
         const source = cleanText(stripGeneratedProfileControlBlocks(String(message?.text ?? message?.mes ?? '')));
         if (!source || !variantPattern || !textMentionsIdentityVariant(source, variants)) continue;
-        const ownedClauses = characterProfileObjectiveParts(message)
+        const ownedClauses = characterProfileObjectiveParts(message).flatMap(clause => splitAtNamedProfileAssertions(clause, knownNames))
             .filter(clause => characterProfileHasExplicitSubject(clause.replace(/^OOC\s*:\s*/iu, ''), entity));
         for (const clause of ownedClauses) {
             if (/\b(?:has\s+(?:a\s+)?s(?:tutter|utter)|stutters?|stammers?)\b/iu.test(clause)) add('personalityQuirks', 'stutters');
@@ -3786,7 +3844,7 @@ function sourceDerivedCharacterProfile(entity, objectiveWindows, messages, resul
             add('personalityQuirks', 'stutters');
         }
     }
-    for (const role of canonicalRecordProfileRoles(entity, result, world, messages)) add('roleBackground', role);
+    for (const role of canonicalRecordProfileRoles(entity, result, world, messages, knownNames)) add('roleBackground', role);
     return derived;
 }
 
@@ -3798,15 +3856,16 @@ export function sanitizeStructuredCharacterProfiles(result, world, messages) {
     if (!Array.isArray(messages) || !messages.length || !Array.isArray(result?.entities)) {
         return { discarded: 0, warnings: [] };
     }
+    const people = [...(world?.entities || []), ...result.entities].filter(item => entityIsPersonLike(item?.type));
+    const knownNames = characterProfileKnownNames(people);
     const objectiveSequences = [];
     for (const message of messages) {
         // Asterisk-wrapped prose is the common RP form for narration and
         // observable action. Accept it here while still excluding quotations,
         // claims, memories, reports, and explicitly uncertain language.
-        const objective = characterProfileObjectiveParts(message);
+        const objective = characterProfileObjectiveParts(message).flatMap(clause => splitAtNamedProfileAssertions(clause, knownNames));
         if (objective.length) objectiveSequences.push(objective);
     }
-    const people = [...(world?.entities || []), ...result.entities].filter(item => entityIsPersonLike(item?.type));
     const isBareEntityIdentity = value => people.some(person => [person?.name, ...(person?.aliases || [])]
         .some(identity => normalized(identity) === normalized(value)))
         // Capitalization alone cannot make a known trait ("Fur", "Tall",
@@ -3828,8 +3887,8 @@ export function sanitizeStructuredCharacterProfiles(result, world, messages) {
         // Existing identity aliases are matching context, never biographical
         // evidence. A model omitting aliases must not lose the source subject.
         const evidenceEntity = { ...entity, aliases: [...new Set([...(existing?.aliases || []), ...(entity.aliases || [])])] };
-        const objectiveWindows = characterProfileEvidenceWindows(evidenceEntity, objectiveSequences, people);
-        const derived = sourceDerivedCharacterProfile(evidenceEntity, objectiveWindows, messages, result, world);
+        const objectiveWindows = characterProfileEvidenceWindows(evidenceEntity, objectiveSequences, people, knownNames);
+        const derived = sourceDerivedCharacterProfile(evidenceEntity, objectiveWindows, messages, result, world, knownNames);
         const prior = storedEntityProfile(existing);
         const hadStoredProfile = Object.keys(prior).length > 0;
         const versionAudit = characterProfileNeedsVersionAudit(existing, world);
@@ -3840,9 +3899,10 @@ export function sanitizeStructuredCharacterProfiles(result, world, messages) {
         // Preserve or reject prior details independently. One malformed sibling
         // must never erase valid appearance, history, or personality details.
         for (const key of CHARACTER_PROFILE_ORDER) {
-            const priorDetails = characterProfileDetails(prior[key]);
+            const priorDetails = characterProfileDetails(prior[key]).flatMap(detail => splitAtNamedProfileAssertions(detail, knownNames));
             for (const detail of priorDetails) {
-                if (!isBareEntityIdentity(detail) && characterProfileDetailIsAdmissible(key, detail)
+                if (!isBareEntityIdentity(detail) && !profileClauseNamesDifferentSubject(detail, evidenceEntity, knownNames)
+                    && characterProfileDetailIsAdmissible(key, detail)
                     && (!versionAudit || characterProfileDetailSupported(detail, evidenceEntity, null, objectiveWindows))) {
                     safe[key] ||= [];
                     safe[key].push(detail);
@@ -3851,11 +3911,11 @@ export function sanitizeStructuredCharacterProfiles(result, world, messages) {
         }
         const supportedByField = Object.fromEntries(CHARACTER_PROFILE_ORDER.map(key => [key, []]));
         for (const key of CHARACTER_PROFILE_ORDER) {
-            for (const detail of characterProfileDetails(incoming[key] || [])) {
+            for (const detail of characterProfileDetails(incoming[key] || []).flatMap(value => splitAtNamedProfileAssertions(value, knownNames))) {
                 const destination = canonicalCharacterProfileField(key, detail);
                 const independentlyDerived = destination && derived[destination]
                     .some(candidate => normalized(candidate) === normalized(detail));
-                if (!isBareEntityIdentity(detail)
+                if (!isBareEntityIdentity(detail) && !profileClauseNamesDifferentSubject(detail, evidenceEntity, knownNames)
                     && (independentlyDerived || characterProfileDetailSupported(detail, evidenceEntity, existing, objectiveWindows))
                     && destination
                     && durableCharacterProfileDetail(destination, detail, objectiveWindows)) supportedByField[destination].push(detail);
@@ -3866,7 +3926,9 @@ export function sanitizeStructuredCharacterProfiles(result, world, messages) {
             }
         }
         for (const key of CHARACTER_PROFILE_ORDER) {
-            for (const detail of derived[key]) if (!isBareEntityIdentity(detail)) supportedByField[key].push(detail);
+            for (const detail of derived[key]) {
+                if (!isBareEntityIdentity(detail) && !profileClauseNamesDifferentSubject(detail, evidenceEntity, knownNames)) supportedByField[key].push(detail);
+            }
             if (supportedByField[key].length) {
                 safe[key] = characterProfileDetails(mergeCharacterProfileDetails(safe[key], supportedByField[key]));
             }
@@ -4035,6 +4097,7 @@ function relationshipBackedEntityDescription(result, world, entity, messages) {
 
 export function recoverRelationshipBackedEntityDescriptions(result, world, messages) {
     let recovered = 0;
+    const knownNames = characterProfileKnownNames([...(world?.entities || []), ...(result?.entities || [])]);
     for (const entity of result?.entities || []) {
         const stored = (world?.entities || []).find(item => normalized(item?.name) === normalized(entity?.name));
         const relationships = [...(world?.relationships || []), ...(result?.relationships || [])]
@@ -4048,11 +4111,12 @@ export function recoverRelationshipBackedEntityDescriptions(result, world, messa
         if (inferredRoles.length && (hasStructuredProfile
             || isDisputedEntityPlaceholder(stored?.description || entity?.description)
             || !cleanText(stored?.description || entity?.description))) {
+            const owner = { name: entity.name, aliases: [...(stored?.aliases || []), ...(entity.aliases || [])] };
             const profile = {};
             for (const key of CHARACTER_PROFILE_ORDER) {
                 profile[key] = characterProfileDetails([
-                    ...(storedProfile?.[key] || []), ...(incomingProfile?.[key] || []),
-                ]);
+                    ...(entity._validatedProfileReplace ? [] : storedProfile?.[key] || []), ...(incomingProfile?.[key] || []),
+                ]).filter(detail => !profileClauseNamesDifferentSubject(detail, owner, knownNames));
             }
             for (const role of inferredRoles) if (!profile.roleBackground.some(item => normalized(item) === normalized(role))) {
                 profile.roleBackground.push(role);
@@ -4189,21 +4253,25 @@ export function reconcileStoredMemoryRecords(world, messages = null, { neutralSu
 export function enrichEntityDescriptionsFromEstablishedFacts(result, world) {
     if (!Array.isArray(result?.entities) || !Array.isArray(result?.facts)) return 0;
     let enriched = 0;
+    const identityContext = { ...(world || {}), entities: [...(world?.entities || []), ...result.entities] };
+    const knownNames = characterProfileKnownNames(identityContext.entities);
     for (const entity of result.entities) {
         const name = cleanText(entity?.name);
         if (!name || !entityIsPersonLike(entity?.type)) continue;
         const stored = (world?.entities || []).find(item => normalized(item?.name) === normalized(name));
+        const owner = { name, aliases: [...(stored?.aliases || []), ...(entity.aliases || [])] };
         const candidates = result.facts.filter(fact =>
-            normalized(canonicalMemorySubject({ ...(world || {}), entities: [...(world?.entities || []), ...result.entities] }, fact?.subject)) === normalized(name)
+            normalized(canonicalMemorySubject(identityContext, fact?.subject)) === normalized(name)
             && !AUDIT_EPISTEMIC_CATEGORY.test(`${cleanText(fact?.predicate)} ${cleanText(fact?.category)}`)
             && /\b(?:identity|history|role|rank|title|designation|affiliation|training)\b/iu.test(`${cleanText(fact?.predicate)} ${cleanText(fact?.category)}`)
             && Number(fact?.importance || 0) >= 4
             && cleanText(fact?.value)
-            && !AUDIT_SOURCE_SUBJECTIVE.test(cleanText(fact?.value)))
+            && !AUDIT_SOURCE_SUBJECTIVE.test(cleanText(fact?.value))
+            && !splitAtNamedProfileAssertions(cleanText(fact.value), knownNames).some(detail => profileClauseNamesDifferentSubject(detail, owner, knownNames)))
             .sort((left, right) => coverageTerms(cleanText(right?.value)).size - coverageTerms(cleanText(left?.value)).size);
         if (!candidates.length) continue;
         const incomingDescription = cleanText(entity?.description);
-        const storedDescription = cleanText(stored?.description);
+        const storedDescription = entity._validatedProfileReplace ? '' : cleanText(stored?.description);
         let description = !isDisputedEntityPlaceholder(storedDescription) ? storedDescription : '';
         const appendSentence = (base, addition) => {
             const left = cleanText(base);

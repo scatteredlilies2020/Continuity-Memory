@@ -197,12 +197,15 @@ test('embedding builds are serialized across restored browser page instances', a
     assert.match(source, /continuity-embedding-index:/u);
 });
 
-test('automatic embedding sync is revision-driven and full Build reaches 100%', async () => {
+test('automatic embedding sync is revision-driven; manual vector commands are separate from memory Build', async () => {
     const retrieval = await import('node:fs/promises').then(fs => fs.readFile(new URL('../extension/embedding-retrieval.js', import.meta.url), 'utf8'));
     const ui = await import('node:fs/promises').then(fs => fs.readFile(new URL('../extension/ui.js', import.meta.url), 'utf8'));
     assert.match(retrieval, /allowAutomaticBuild && settings\.embeddingAutoSync/u);
-    assert.match(retrieval, /resumeEmbeddingIndexing\(world\)/u);
+    assert.match(retrieval, /if \(!automaticEmbeddingCoverageReady\(current\)\) return;/u);
+    assert.match(retrieval, /resumeEmbeddingIndexing\(current\)/u);
     assert.match(ui, /continuity_embedding_build'[\s\S]*resumeEmbeddingIndexing\(runtime\.world\)/u);
     assert.match(ui, /continuity_embedding_rebuild'[\s\S]*rebuildEmbeddingIndex\(runtime\.world\)/u);
-    assert.match(ui, /Completing the selected embedding index to 100%/u);
+    const restart = ui.slice(ui.indexOf('async function restartBuild()'), ui.indexOf('async function rebuildHierarchy()'));
+    assert.match(restart, /withMemoryBuildIndexHold/u);
+    assert.doesNotMatch(restart, /rebuildEmbeddingIndex|resumeEmbeddingIndexing/u);
 });

@@ -2,7 +2,7 @@ import { supportingHistory, supportingIdentity, retainSupportingHistory, filterS
 import { LEGACY_DIGEST_RESCAN_MESSAGE } from './legacy-support.js';
 import { EXTRACTION_VERSION } from './coverage.js';
 import { correctionBaselines, correctionProtectsRecord, isSuppressedByCorrection, releaseAdvancedCorrection } from './memory-correction.js?historical-recall=1';
-import { addressFactAddressee, addressFactIdentity, enrichEntityDescriptionsFromEstablishedFacts, entityIsPersonLike, entityTypesAreCompatible, isAddressFact, mergeAddressValues, normalizeKnowledgePredicateTaxonomy, normalizeRelationalKnowledgeTopics, reconcileGenericAddressDuplicates, reconcileStoredMemoryRecords, reconciliationMergeIsCompatible, reconciliationTargetIsCompatible, reconciliationTargetWasRejected, recoverRelationshipBackedEntityDescriptions, relationshipPairIdentity, removeInvalidAddressFacts } from './reconciliation-policy.js?historical-recall=1';
+import { addressFactAddressee, addressFactIdentity, characterProfileKnownNames, enrichEntityDescriptionsFromEstablishedFacts, entityIsPersonLike, entityTypesAreCompatible, isAddressFact, mergeAddressValues, normalizeKnowledgePredicateTaxonomy, normalizeRelationalKnowledgeTopics, reconcileGenericAddressDuplicates, reconcileStoredMemoryRecords, reconciliationMergeIsCompatible, reconciliationTargetIsCompatible, reconciliationTargetWasRejected, recoverRelationshipBackedEntityDescriptions, relationshipPairIdentity, removeForeignCharacterProfileDetails, removeInvalidAddressFacts } from './reconciliation-policy.js?historical-recall=1&profile-owner=2';
 import { canonicalMemorySubject, canonicalStateAttribute, stateIdentity, stateScope, withCanonicalSubjectIndex } from './state-lifecycle.js';
 import { buildDigestTemporalAnchor, buildRelativeTemporalAnchor } from './temporal-anchors.js';
 import { randomUuid } from './uuid.js';
@@ -263,6 +263,10 @@ function mergeArray(world, collection, target, incoming, identity, meta, prefix,
                 ? { ...normalized, ...target[index] }
                 : { ...target[index], ...normalized };
             if (collection === 'entities') {
+                if (!preserve && !correctionLocked && !normalized.profile
+                    && (raw._validatedProfileReplace || Object.hasOwn(normalized, 'profile'))) {
+                    delete merged.profile;
+                }
                 merged.aliases = safeEntityAliases(
                     merged.name,
                     merged.type,
@@ -1301,6 +1305,7 @@ export function mergeExtraction(world, result, meta) {
     // regress a later range, but newer ranges in the same chat must advance
     // durable continuity. Scene and active state remain tail-only snapshots.
     const preserveHistoricalRecord = item => shouldPreserveHistoricalRecord(item, meta);
+    const knownNames = result.entities?.length && characterProfileKnownNames([...world.entities, ...result.entities]);
 
     mergeArray(world, 'entities', world.entities, result.entities, item => key(item.name), meta, 'entity', (item, existing) => {
         const suppliedName = text(item.name);
@@ -1318,14 +1323,21 @@ export function mergeExtraction(world, result, meta) {
         const canonicalName = validatedRename ? suppliedName : (current?.name || suppliedName);
         const type = current?.type || text(item.type) || 'entity';
         const incomingDescription = text(item.description);
-        const profile = entityIsPersonLike(type)
+        const proposedProfile = entityIsPersonLike(type)
             ? mergeEntityProfiles(item?._validatedProfileReplace ? {} : current, item)
             : {};
+        // Historical extraction replay can bypass the source-based sanitizer.
+        // It still must not restore an explicitly foreign biography clause.
+        const profile = removeForeignCharacterProfileDetails(proposedProfile, {
+            name: canonicalName, aliases: [suppliedName, ...(current?.aliases || []), ...(item.aliases || [])],
+        }, knownNames);
+        const profileWasCleaned = profile !== proposedProfile;
         const profileValidationVersion = entityIsPersonLike(type) && item?._validatedProfileReplace
             ? Number(item?._profileValidationVersion || 0)
             : Number(current?.profileValidationVersion || 0);
         const typedDescription = formatEntityProfile(profile);
-        const description = typedDescription || mergeStableEntityDescription(current?.description, incomingDescription, type);
+        const description = typedDescription || (profileWasCleaned ? '' : item?._validatedProfileReplace
+            ? incomingDescription : mergeStableEntityDescription(current?.description, incomingDescription, type));
         return {
             name: canonicalName,
             type,
@@ -1336,7 +1348,7 @@ export function mergeExtraction(world, result, meta) {
                 .filter(alias => !(world.entities || []).some(entity => entity !== existing
                     && key(entity.name) === key(alias))),
             description,
-            ...(Object.keys(profile).length ? { profile } : {}),
+            ...(Object.keys(profile).length ? { profile } : profileWasCleaned && current?.profile ? { profile: undefined } : {}),
             ...(profileValidationVersion ? { profileValidationVersion } : {}),
             importance: Math.max(clampImportance(item.importance), clampImportance(current?.importance)),
         };

@@ -7,23 +7,23 @@ import { getTokenCountAsync, getTokenizerModel } from '/scripts/tokenizers.js';
 import { ConnectionManagerRequestService } from '/scripts/extensions/shared.js';
 import { SECRET_KEYS, secret_state, writeSecret } from '/scripts/secrets.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup } from '/scripts/popup.js';
-import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1';
+import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3';
 import { bindStorageConversionControls } from './storage-conversion-ui.js';
-import { buildNextChronicle, commitMemoryCorrection, continueQueue, eraseAllMemory, getLatestDigestUndoStatus, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maybeAutoExtract, repairDivergedBranch, repairTailRollback, restartHierarchyFromDigest, restartDigestFromScratch, reviewMemoryCorrection, testExtractor, undoLatestDigest } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1';
-import { freshResetResiduals, worldCounts } from './memory-model.js?historical-recall=1&stored-replay=1';
+import { buildNextChronicle, commitMemoryCorrection, continueQueue, eraseAllMemory, getLatestDigestUndoStatus, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maybeAutoExtract, repairDivergedBranch, repairTailRollback, restartHierarchyFromDigest, restartDigestFromScratch, reviewMemoryCorrection, testExtractor, undoLatestDigest } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3';
+import { freshResetResiduals, worldCounts } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2';
 import { clearPortableSnapshot, embedWorldInChat, getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { buildMemoryPrompt } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1';
-import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1';
+import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3';
 import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1';
 import { sanitizeChatExport } from './chat-sanitizer.js';
 import { MEMORY_VIEW_CATEGORIES, memoryViewerPage } from './memory-viewer.js?historical-recall=1';
 import { describeMemoryEdit } from './memory-edit.js?historical-recall=1';
 import { createMemoryEditForm } from './memory-edit-form.js';
-import { commitManualMemoryEdit } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1';
+import { commitManualMemoryEdit } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3';
 import { formatCorrectionPreview } from './memory-correction.js?historical-recall=1';
 import { digestRepairInstruction } from './digest-repair.js';
 import { formatRecheckPreview } from './continuity-recheck.js';
-import { reviewContinuityAlignment, commitContinuityAlignment, undoContinuityAlignment } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1';
+import { reviewContinuityAlignment, commitContinuityAlignment, undoContinuityAlignment } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3';
 import { resolveCorrectionResponseTokens } from './correction-policy.js?pending-recovery=1';
 import { normalizeExtractionOutputTokens } from './memory-response-policy.js?pending-recovery=1';
 import { createContinuationPackage, prepareContinuationWorld } from './continuation-handoff.js?historical-recall=1';
@@ -35,13 +35,13 @@ import { completeDigestMessageCount, latestCompleteDigestMessageIndex, resolveDi
 import { resolveInjectionBudget } from './injection-budget.js?pending-recovery=1';
 import { bindCurrentChat, getBoundWorldId, getChatKey, getSettings, markWorldDeleted, resetConfigurationSettings, resetPromptSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
 import { blockSyncedRecovery } from './synced-recovery-policy.js?belief-wording=4&pending-recovery=1&historical-recall=1';
-import { queryEmbeddingMemory, embeddingProviderDescription, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1';
+import { queryEmbeddingMemory, embeddingProviderDescription, holdEmbeddingIndexingForMemoryBuild, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3';
 import { embeddingModelChoices, resolveEmbeddingConnection } from './embedding-provider.js?embedding-discovery=3';
 import { fetchDirectModelIds, fetchEmbeddingModelIds } from './model-discovery.js?embedding-discovery=3';
 import { bindModelSelector, populateModelSelector, syncModelSelector } from './model-selector.js?model-selection=1';
 import { createCredentialMemory, directCredentialContext, embeddingCredentialContext } from './credential-memory.js?connection-memory=1';
 import { embedPortableMemoryInChatExport, getPortableSnapshotFromChatExport, parseChatExport, removePortableMemoryFromChatExport } from './chat-export-portability.js';
-import { forkWorldToBranch, recoverTruncatedChatPrefix } from './branch-cache.js?v=0.15.0-testing.30&historical-recall=1&tail-recovery=1';
+import { forkWorldToBranch, recoverTruncatedChatPrefix } from './branch-cache.js?v=0.15.0-testing.30&historical-recall=1&tail-recovery=1&profile-owner=2';
 import { inheritBranchEmbeddings } from './branch-embeddings.js';
 import { clampReviewFontSize, DEFAULT_REVIEW_FONT_SIZE, extractionReviewRecoveryAction, pinchedReviewFontSize, REVIEW_FONT_STEP, touchDistance } from './review-display.js?v=0.15.0-testing.30';
 import { retrievalSnapshotDiagnostics } from './retrieval-snapshot.js?v=0.15.0-testing.30';
@@ -2123,25 +2123,15 @@ async function waitForExistingMemoryWork(stopSequence) {
     });
 }
 
-async function finishHierarchy(digest, clearRetrieval = false, rebuildVectors = false) {
+async function finishHierarchy(digest, clearRetrieval = false) {
     let chroniclePromotions = Number(digest.chroniclePromotions) || 0;
     const epoch = runtime.generation;
     updateRuntime({ processing: true, status: 'building', retryStatus: 'Digest complete. Promoting eligible Recursive Chronicle layers…' });
     try {
         while (await buildNextChronicle(undefined, epoch)) chroniclePromotions++;
         const cacheEntries = clearRetrieval ? clearRetrievalExpansionCache() : 0;
-        let vectors = null;
-        if (rebuildVectors && runtime.world?.id) {
-            updateRuntime({ retryStatus: 'Fresh Digest and Recursive Chronicle complete. Rebuilding the vector index from scratch…' });
-            if (getSettings().retrievalMode === 'embedding-hybrid') {
-                vectors = await rebuildEmbeddingIndex(runtime.world);
-            } else {
-                await purgeEmbeddingIndex(runtime.world.id);
-                vectors = { status: 'empty', total: 0 };
-            }
-        }
-        updateRuntime({ status: 'idle', retryStatus: `Build complete: Digest ${digest.continued || digest.chunks || 0}, Chronicle promotions ${chroniclePromotions}${digest.pendingTail ? `; ${digest.pendingTail} recent message(s) remain raw (${digest.bufferedMessages || 0} protected by the stability buffer)` : ''}${clearRetrieval ? `, retrieval cache ${cacheEntries} cleared` : ''}${rebuildVectors ? `, vectors ${vectors?.total || 0}` : ''}.` });
-        return { ...digest, chroniclePromotions, cacheEntries, vectors };
+        updateRuntime({ status: 'idle', retryStatus: `Build complete: Digest ${digest.continued || digest.chunks || 0}, Chronicle promotions ${chroniclePromotions}${digest.pendingTail ? `; ${digest.pendingTail} recent message(s) remain raw (${digest.bufferedMessages || 0} protected by the stability buffer)` : ''}${clearRetrieval ? `, retrieval cache ${cacheEntries} cleared` : ''}.` });
+        return { ...digest, chroniclePromotions, cacheEntries };
     } catch (error) {
         if (runtime.paused && isRuntimeCancellation(error)) {
             updateRuntime({ status: 'paused', lastError: '', retryStatus: runtime.retryStatus || 'Processing paused safely.' });
@@ -2158,6 +2148,25 @@ async function finishHierarchy(digest, clearRetrieval = false, rebuildVectors = 
         updateRuntime({ processing: false });
         if (!runtime.paused) continueQueue();
     }
+}
+
+async function withMemoryBuildIndexHold(run) {
+    const stopSequence = runtime.stopSequence;
+    const chatKey = getChatKey();
+    const hold = holdEmbeddingIndexingForMemoryBuild();
+    let result;
+    try {
+        await hold.settled;
+        if (runtime.stopSequence !== stopSequence || getChatKey() !== chatKey) return { cancelled: true };
+        result = await run();
+    } finally {
+        hold.release();
+    }
+    if (!result?.cancelled && !result?.hierarchyDeferred && runtime.stopSequence === stopSequence && getChatKey() === chatKey
+        && !runtime.paused && getSettings().embeddingAutoSync && runtime.world?.id) {
+        scheduleEmbeddingIndexSync(runtime.world);
+    }
+    return result;
 }
 
 async function buildMemory(stopSequence) {
@@ -2218,16 +2227,8 @@ async function runMemoryBuildWithRestart() {
             try {
                 const result = await buildMemory(stopSequence);
                 if (result.cancelled || result.hierarchyDeferred) return result;
-                let vectors = null;
-                if (getSettings().retrievalMode === 'embedding-hybrid' && runtime.world?.id) {
-                    updateRuntime({ processing: true, status: 'building', lastError: '', retryStatus: 'Memory layers are ready. Completing the selected embedding index to 100%…' });
-                    vectors = await resumeEmbeddingIndexing(runtime.world);
-                    if (vectors?.status !== 'ready') throw new Error(`Embedding index is ${vectors?.status || 'not ready'}.`);
-                }
-                updateRuntime({ processing: false, status: 'idle', lastError: '', retryStatus: vectors
-                    ? `Build complete: memory and all ${vectors.total || 0} embedding records are ready.`
-                    : runtime.retryStatus });
-                return { ...result, vectors };
+                updateRuntime({ processing: false, status: 'idle', lastError: '' });
+                return result;
             } catch (error) {
                 updateRuntime({ processing: false });
                 if (runtime.stopSequence !== stopSequence) throw error;
@@ -2258,7 +2259,7 @@ async function runMemoryBuildWithRestart() {
 function buildMemoryWithRestart() {
     if (activeMemoryBuild) return activeMemoryBuild;
     $('#continuity_build').prop('disabled', true);
-    activeMemoryBuild = Promise.resolve().then(() => runMemoryBuildWithRestart()).finally(() => {
+    activeMemoryBuild = withMemoryBuildIndexHold(runMemoryBuildWithRestart).finally(() => {
         activeMemoryBuild = null;
         $('#continuity_build').prop('disabled', false);
     });
@@ -2300,16 +2301,17 @@ async function restartBuild() {
             ? '\n\nSHARED MEMORY: the shared world will be detached and retained unchanged. Only this chat’s messages will be rebuilt into a new owned memory.'
             : '';
     if (!window.confirm(`Rebuild Continuity from the beginning for all ${messageCount} chat messages? Delete All and Start Over use the same verified-empty purge; Start Over then rebuilds Digest and Recursive Chronicle automatically. Reviewed corrections, Chronicle nodes, extraction records, retrieval cache, and vectors belonging to this chat are cleared.${attachmentNotice}`)) return { cancelled: true };
-    stopEmbeddingIndexing();
-    clearRetrievalExpansionCache();
-    if (attached) {
-        await detachToEmptyMemory({ confirm: false });
-    } else {
-        try { await purgeEmbeddingIndex(runtime.world?.id); }
-        catch (error) { console.warn('[Continuity] Could not purge the old derived embedding index before Start Over.', error); }
-    }
-    const digest = await restartDigestFromScratch();
-    return finishHierarchy(digest, true, true);
+    return withMemoryBuildIndexHold(async () => {
+        clearRetrievalExpansionCache();
+        if (attached) {
+            await detachToEmptyMemory({ confirm: false });
+        } else {
+            try { await purgeEmbeddingIndex(runtime.world?.id); }
+            catch (error) { console.warn('[Continuity] Could not purge the old derived embedding index before Start Over.', error); }
+        }
+        const digest = await restartDigestFromScratch();
+        return digest.cancelled ? digest : finishHierarchy(digest, true);
+    });
 }
 
 async function rebuildHierarchy() {
@@ -2318,9 +2320,11 @@ async function rebuildHierarchy() {
     const digestCount = runtime.world?.capsules?.length || 0;
     if (!digestCount) throw new Error('There are no Digest records to build Chronicle parents from. Use Build or erase everything and start over.');
     if (!window.confirm(`Rebuild every Recursive Chronicle layer from the ${digestCount} existing Digest record(s)? Every C0 will be recreated locally; eligible C1+ parents will be regenerated. Digest, structured memory books, and extraction records will remain untouched.`)) return { cancelled: true };
-    const reset = await restartHierarchyFromDigest();
-    if (reset.hierarchyDeferred) return reset;
-    return finishHierarchy(reset, true, true);
+    return withMemoryBuildIndexHold(async () => {
+        const reset = await restartHierarchyFromDigest();
+        if (reset.cancelled || reset.hierarchyDeferred) return reset;
+        return finishHierarchy(reset, true);
+    });
 }
 
 async function reviewCorrection() {
@@ -2678,15 +2682,16 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
         .then(result => !result.cancelled && toast('success', 'Attached memory retained unchanged and detached from this chat.'))
         .catch(error => toast('error', error.message)));
     $('#continuity_stop').on('click', () => {
-        stopEmbeddingIndexing();
+        const hold = holdEmbeddingIndexingForMemoryBuild();
         stopRuntime();
+        void hold.settled.then(hold.release);
         toast('info', 'Memory processing stopped and its queue was cleared. Saved Chronicle progress was kept.');
     });
         $('#continuity_build').on('click', () => buildMemoryWithRestart()
             .then(result => {
                 if (result.cancelled) return;
                 if (result.hierarchyDeferred) return toast('warning', result.hierarchyDeferred);
-                const changed = Boolean(result.continued || result.chroniclePromotions || result.vectors);
+                const changed = Boolean(result.continued || result.chroniclePromotions);
                 toast(changed ? 'success' : 'info', changed ? 'Memory build completed; Digest also updated the Recursive Chronicle.' : 'Memory and Chronicle are already up to date.');
             })
         .catch(error => toast('error', error.message)));
@@ -2726,13 +2731,17 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
     $('#continuity_embedding_build').on('click', () => {
         if (!runtime.world) return toast('error', memoryUnavailableMessage());
         resumeEmbeddingIndexing(runtime.world)
-            .then(result => toast('success', `Embedding index ready with ${result.total || 0} records.`))
+            .then(result => result.status === 'ready'
+                ? toast('success', `Embedding index ready with ${result.total || 0} records.`)
+                : toast('info', result.phase || 'Embedding indexing did not finish.'))
             .catch(error => toast('error', error.message));
     });
     $('#continuity_embedding_rebuild').on('click', () => {
         if (!runtime.world) return toast('error', memoryUnavailableMessage());
         rebuildEmbeddingIndex(runtime.world)
-            .then(result => toast('success', `Embedding index rebuilt with ${result.total || 0} records.`))
+            .then(result => result.status === 'ready'
+                ? toast('success', `Embedding index rebuilt with ${result.total || 0} records.`)
+                : toast('info', result.phase || 'Embedding indexing did not finish.'))
             .catch(error => toast('error', error.message));
     });
     $('#continuity_embedding_pause').on('click', () => {

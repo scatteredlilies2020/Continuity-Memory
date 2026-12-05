@@ -304,7 +304,8 @@
                     </div>
                     <details>
                         <summary>Index maintenance</summary>
-                        <label class="checkbox_label"><input id="continuity_embedding_auto_sync" type="checkbox"><span>Update vectors automatically when memory changes</span></label>
+                        <label class="checkbox_label"><input id="continuity_embedding_auto_sync" type="checkbox"><span>Update vectors automatically after 80% of eligible chat messages are processed</span></label>
+                        <small>Manual memory builds wait until Digest and Chronicle finish before queuing any automatic vector update. The recent raw-message buffer does not count against the 80%.</small>
                         <small>On by default. Ordinary replies do not start or retry vector work when structured memory has not changed.</small>
                         <div class="continuity-button-row">
                             <button id="continuity_embedding_rebuild" class="menu_button redWarningBG"><i class="fa-solid fa-rotate"></i> Rebuild from scratch</button>

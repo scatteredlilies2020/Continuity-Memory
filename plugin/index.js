@@ -8,6 +8,7 @@ import { migrateLegacyBeliefs } from '../extension/attributed-beliefs.js';
 import { discardLegacyStorySnapshots } from '../extension/story-source.js';
 import { syncChronicleBase } from '../extension/chronicle.js';
 import { assertChronicleChanges } from '../extension/chronicle-validation.js';
+import { mergeExtraction } from '../extension/memory-model.js';
 import { cancelDetachedJob, createDetachedJob, getDetachedJob, listDetachedJobs } from './detached-jobs.js';
 import { registerVectorRoutes } from './vector-store.js';
 import { registerModelDiscoveryRoute } from './model-discovery.js';
@@ -476,6 +477,18 @@ async function writeShardedWorld(dirs, world, previousManifest = null) {
     return manifest;
 }
 
+async function updateStoredWorld(dirs, id, update) {
+    const world = await withShardWorldLock(dirs, id, async () => {
+        const record = await optionalWorldRecord(dirs, id);
+        if (!record.world) throw Object.assign(new Error('World not found'), { status: 404 });
+        const next = update(record.world);
+        if (next) await writeShardedWorldLocked(dirs, next, record.manifest);
+        return next || record.world;
+    });
+    void maintainStorageRetention(dirs);
+    return world;
+}
+
 async function writeShardedWorldLocked(dirs, world, previousManifest = null, manifestOptions = {}) {
     const partition = compactWorldStorage(world);
     world = partition.world;
@@ -597,7 +610,7 @@ export async function init(router, {
             const files = (await fs.readdir(dirs.worlds)).filter(canonicalWorldFilename);
             const storageMigration = conversionStatus(dirs);
             void maintainStorageRetention(dirs);
-            res.json({ ok: true, plugin: PLUGIN, version: VERSION, schemaVersion: SCHEMA_VERSION, storageVersion: STORAGE_VERSION, detachedJobs: true, detachedChronicle: true, worlds: files.length, storage: dirs.root, storageMigration });
+            res.json({ ok: true, plugin: PLUGIN, version: VERSION, schemaVersion: SCHEMA_VERSION, storageVersion: STORAGE_VERSION, detachedJobs: true, detachedChronicle: true, digestCommit: true, worlds: files.length, storage: dirs.root, storageMigration });
         } catch (error) {
             sendError(res, error);
         }
@@ -691,15 +704,42 @@ export async function init(router, {
         try {
             const dirs = await ensureStorage(req);
             const id = assertWorldId(req.params.id);
-            const { world: current, manifest } = await optionalWorldRecord(dirs, id);
-            if (!current) throw Object.assign(new Error('World not found'), { status: 404 });
-            if (req.body?.revision !== undefined && Number(req.body.revision) !== Number(current.revision || 0)) {
-                throw Object.assign(new Error(`Revision conflict: stored ${current.revision || 0}, received ${req.body.revision}`), { status: 409 });
-            }
-            assertChronicleChanges(req.body, current);
-            const world = normalizeWorld({ ...req.body, createdAt: current.createdAt }, id);
-            await writeShardedWorld(dirs, world, manifest);
+            const world = await updateStoredWorld(dirs, id, current => {
+                if (req.body?.revision !== undefined && Number(req.body.revision) !== Number(current.revision || 0)) {
+                    throw Object.assign(new Error(`Revision conflict: stored ${current.revision || 0}, received ${req.body.revision}`), { status: 409 });
+                }
+                assertChronicleChanges(req.body, current);
+                return normalizeWorld({ ...req.body, createdAt: current.createdAt }, id);
+            });
             res.json({ ok: true, world, counts: counts(world) });
+        } catch (error) {
+            sendError(res, error);
+        }
+    });
+
+    router.post('/worlds/:id/digest-commits', async (req, res) => {
+        try {
+            const dirs = await ensureStorage(req);
+            const id = assertWorldId(req.params.id);
+            const { commitId, result, meta } = req.body || {};
+            const { chatKey, from, to, messageFingerprints, allowStateUpdates } = meta || {};
+            if (typeof commitId !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu.test(commitId)
+                || typeof chatKey !== 'string' || !chatKey || Object.hasOwn(Object.prototype, chatKey)
+                || !Number.isSafeInteger(from) || from < 0 || !Number.isSafeInteger(to) || to < from
+                || !Array.isArray(messageFingerprints) || !messageFingerprints.length
+                || messageFingerprints.some(item => !Number.isSafeInteger(item?.index) || item.index < from || item.index > to
+                    || typeof item.fingerprint !== 'string' || !item.fingerprint)
+                || !result || typeof result !== 'object' || Array.isArray(result)) {
+                throw Object.assign(new Error('Invalid Digest commit.'), { status: 400 });
+            }
+            const world = await updateStoredWorld(dirs, id, current => {
+                const matches = item => item.chatKey === chatKey && Number(item.from) === from && Number(item.to) === to;
+                if (current.extractions.find(matches)?.digestCommitId === commitId) return null;
+                mergeExtraction(current, result, { chatKey, from, to, messageFingerprints, allowStateUpdates });
+                current.extractions.find(matches).digestCommitId = commitId;
+                return normalizeWorld(current, id);
+            });
+            res.json({ ok: true, world });
         } catch (error) {
             sendError(res, error);
         }
@@ -768,17 +808,13 @@ export async function init(router, {
                     if (!world) throw Object.assign(new Error('World not found'), { status: 404 });
                     return world;
                 },
-                saveWorld: async (id, input) => {
-                    const record = await optionalWorldRecord(dirs, assertWorldId(id));
-                    if (!record.world) throw Object.assign(new Error('World not found'), { status: 404 });
-                    if (Number(input.revision || 0) !== Number(record.world.revision || 0)) {
-                        throw Object.assign(new Error(`Revision conflict: stored ${record.world.revision || 0}, received ${input.revision || 0}`), { status: 409 });
+                saveWorld: (id, input) => updateStoredWorld(dirs, assertWorldId(id), current => {
+                    if (Number(input.revision || 0) !== Number(current.revision || 0)) {
+                        throw Object.assign(new Error(`Revision conflict: stored ${current.revision || 0}, received ${input.revision || 0}`), { status: 409 });
                     }
-                    assertChronicleChanges(input, record.world);
-                    const world = normalizeWorld({ ...input, createdAt: record.world.createdAt, revision: record.world.revision }, id);
-                    await writeShardedWorld(dirs, world, record.manifest);
-                    return world;
-                },
+                    assertChronicleChanges(input, current);
+                    return normalizeWorld({ ...input, createdAt: current.createdAt, revision: current.revision }, id);
+                }),
             };
             const { job, existing } = createDetachedJob(req, req.body, storage, {
                 fetchImpl,

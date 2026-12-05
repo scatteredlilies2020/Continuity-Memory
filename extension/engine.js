@@ -7,7 +7,7 @@ import { ConnectionManagerRequestService } from '/scripts/extensions/shared.js';
 import { resolveMemoryPrefill, prepareMemoryRequest, sendMemoryProfileRequest, prepareDetachedPrefills, generateEndpointMemory } from './preset-prefill-host.js?pending-recovery=1&historical-recall=1';
 import { memoryRequestMessages, responseWithPrefill, decodeMemoryResponse, memoryWireRequest } from './preset-prefill.js';
 import { oai_settings, openai_setting_names, openai_settings, proxies } from '/scripts/openai.js';
-import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1';
+import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3';
 import { analyzeBranchDivergence, analyzeCoverage, analyzeTailRollback, EXTRACTION_VERSION } from './coverage.js';
 import { isRateLimitError, isTransientApiError } from './errors.js';
 import { collectFingerprintMessages, collectMemoryEligibleMessages, findChangedExtractions, fingerprintMessage } from './message-digest.js?v=0.15.0-testing.30';
@@ -24,19 +24,20 @@ import { requestExtractionReview } from './extraction-review.js';
 import { assertReviewedMemoryContent } from './review-content.js';
 import { parseJsonResponse } from './json-response.js';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
-import { addDerivedChronicle, freshResetResiduals, getLatestDigestUndoStatus as inspectLatestDigestUndo, mergeExtraction, promoteStoredTailSnapshot, removeChatContributions, replaceExtraction, resetWorldHierarchy, resetWorldMemory, restoreRetainedReplayRecords, undoLatestDigestExtraction } from './memory-model.js?historical-recall=1&stored-replay=1&digest-narrative=1';
+import { addDerivedChronicle, freshResetResiduals, getLatestDigestUndoStatus as inspectLatestDigestUndo, mergeExtraction, promoteStoredTailSnapshot, removeChatContributions, replaceExtraction, resetWorldHierarchy, resetWorldMemory, restoreRetainedReplayRecords, undoLatestDigestExtraction } from './memory-model.js?historical-recall=1&stored-replay=1&digest-narrative=1&profile-owner=2';
 import { extractionResponseTokens, memoryResponseTokens, resolveMemoryResponseTokens } from './memory-response-policy.js?pending-recovery=1&output-recovery=2';
 import { outputTokenPayload } from './model-compatibility.js?v=0.15.0-testing.30';
 import { authoritativeMetaBoundaries, formatExtractionMessages, inWorldSourceEvidence, precedingUserAttributionContext } from './extraction-context.js?v=0.15.0-testing.37&chronicle-summary-recovery=1';
 import { embedWorldInChat } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { connectionProfileModel, isolatedProfileOptions, isolatedProfilePayload } from './profile-request-policy.js?v=0.15.0-testing.30';
 import { buildChronicleProseSystemPrompt, buildExtractionSystemPrompt, DEFAULT_CHRONICLE_SYSTEM_PROMPT, DEFAULT_CHRONICLE_TASK_TEMPLATE, DEFAULT_EXTRACTION_SYSTEM_PROMPT, DEFAULT_EXTRACTION_TASK_TEMPLATE, renderPromptTemplate, rewriteDigestNarrativeInstructions } from './prompts.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&prose-promotion=1&digest-narrative=1';
-import { applySourceAttributionFailClosed, canonicalFactReference, sanitizeReconciliationMetadata } from './reconciliation-policy.js?v=0.15.0-testing.30&historical-recall=1';
+import { applySourceAttributionFailClosed, canonicalFactReference, sanitizeReconciliationMetadata } from './reconciliation-policy.js?v=0.15.0-testing.30&historical-recall=1&profile-owner=2';
 import { getBoundWorldId, getChatKey, getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
 import { blockSyncedRecovery } from './synced-recovery-policy.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { buildThinkingRequest, isMandatoryThinkingError, isThinkingControlError, mandatoryThinkingPayload, shouldSendStructuredSchema, thinkingControlFallbackPayload } from './thinking-policy.js?v=0.15.0-testing.30';
 import { isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, RUNTIME_CANCELLED_CODE, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30';
 import { completedDetachedWorldIsNewer, detachedProgressNeedsRefresh, latestCompletedDetachedJob } from './detached-reconnect-policy.js?v=0.15.0-testing.30';
+import { MAX_DETACHED_BUILD_CHUNKS, remainingDetachedBytes } from './detached-build-budget.js';
 import { isActiveState, latestSourceRange } from './state-lifecycle.js';
 import { temporalContext } from './temporal-anchors.js';
 import { withholdCopiedStatusPanelRecords } from './status-panel.js';
@@ -864,17 +865,24 @@ function splitDetachedMessages(messages) {
     return [messages.slice(0, boundary), messages.slice(boundary)];
 }
 
-function prepareDetachedTask(messages, world) {
+function prepareDetachedTask(messages, world, budget) {
+    if (remainingDetachedBytes(messages, budget.remaining) < 0) return null;
     const prepared = prepareExtractionPrompts(messages, world);
     const requests = detachedRequestBodies(prepared);
     if (!requests) return null;
+    const task = { messages, digestNarrative: true, ...requests };
+    budget.remaining = remainingDetachedBytes(task, budget.remaining) - 64;
+    if (budget.remaining < 0) return null;
     const split = splitDetachedMessages(messages);
-    return {
-        messages,
-        digestNarrative: true,
-        ...requests,
-        ...(split ? { parts: split.map(part => prepareDetachedTask(part, world)) } : {}),
-    };
+    if (split) {
+        task.parts = [];
+        for (const part of split) {
+            const child = prepareDetachedTask(part, world, budget);
+            if (!child) return null;
+            task.parts.push(child);
+        }
+    }
+    return task;
 }
 
 function prepareDetachedChronicleLayer() {
@@ -995,7 +1003,8 @@ async function waitForDetachedJob(id, worldId = '', expectedEpoch = null) {
                 const world = (await api.getWorld(worldId)).world;
                 assertCurrent();
                 updateRuntime({ world });
-                await embedWorldInChat(world);
+                // Canonical chunks are saved by the plugin. The completion
+                // path publishes the portable chat copy once, not per poll.
                 syncedChunks = Number(job.chunks) || syncedChunks;
             } catch (error) {
                 if (isRuntimeCancellation(error)) throw error;
@@ -1091,16 +1100,32 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
 
 async function processDetachedRange(job, chunks, currentWorld) {
     const epoch = runtime.generation;
+    const assertCurrent = () => {
+        if (runtime.generation !== epoch || runtime.paused || getChatKey() !== job.chatKey) {
+            throw Object.assign(new Error('Processing stopped.'), { code: RUNTIME_CANCELLED_CODE });
+        }
+    };
     const health = runtime.health || await api.health();
+    assertCurrent();
     updateRuntime({ health });
-    if (!health?.detachedJobs || getSettings().reviewBeforeCommit) return null;
-    const hierarchy = await prepareDetachedPrefills(prepareDetachedHierarchyPlan(), getSettings().arcProfileId || getSettings().memoryProfileId);
+    if (!health?.detachedJobs || getSettings().reviewBeforeCommit || chunks.length > MAX_DETACHED_BUILD_CHUNKS) return null;
+    const plan = prepareDetachedHierarchyPlan();
+    if (remainingDetachedBytes(plan) < 0) return null;
+    const hierarchy = await prepareDetachedPrefills(plan, getSettings().arcProfileId || getSettings().memoryProfileId);
+    assertCurrent();
     if (!chunks.length && (!health.detachedChronicle || !hierarchy?.chronicle)) return null;
-    const tasks = await prepareDetachedPrefills(chunks.map(chunk => {
-        const task = prepareDetachedTask(chunk.messages, currentWorld);
-        return task ? { ...task, inputTokens: chunk.tokens } : null;
-    }), getSettings().memoryProfileId);
-    if (tasks.some(task => !task)) return null;
+    const tasks = [];
+    let remaining = remainingDetachedBytes(hierarchy) - 1024;
+    if (remaining < 0) return null;
+    for (const chunk of chunks) {
+        const task = prepareDetachedTask(chunk.messages, currentWorld, { remaining });
+        if (!task) return null;
+        const prepared = await prepareDetachedPrefills({ ...task, inputTokens: chunk.tokens }, getSettings().memoryProfileId);
+        assertCurrent();
+        remaining = remainingDetachedBytes(prepared, remaining - 1);
+        if (remaining < 0) return null;
+        tasks.push(prepared);
+    }
     const submission = {
         requestId: randomUuid(),
         requestIdleTimeoutMs: Math.max(1, Number(getSettings().requestIdleTimeoutSeconds) || 600) * 1000,
@@ -1127,6 +1152,10 @@ async function processDetachedRange(job, chunks, currentWorld) {
                 lastValidation: `Connection interrupted; reconnecting to the same memory submission in ${Math.ceil(delay / 1000)}s.` }),
         });
     } finally { unsubscribe(); }
+    // The server owns the job after acknowledgement. Don't retain prepared
+    // prompts (including unused split variants) while polling it.
+    tasks.length = 0;
+    submission.hierarchy = null;
     updateRuntime({
         status: started.existing ? 'processing' : 'queued',
         lastValidation: started.existing
@@ -2046,21 +2075,30 @@ export async function restartHierarchyFromDigest() {
 }
 
 async function saveExtraction(worldId, result, meta) {
-    const world = await withRuntimeConnection(async () => {
-        const latest = (await api.getWorld(worldId)).world;
-        const saved = (latest.extractions || []).find(item => item.chatKey === meta.chatKey
-            && Number(item.from) === Number(meta.from) && Number(item.to) === Number(meta.to));
-        if (saved && JSON.stringify(saved.result) === JSON.stringify(result)
-            && JSON.stringify(saved.messageFingerprints) === JSON.stringify(meta.messageFingerprints)) return latest;
-        mergeExtraction(latest, result, meta);
-        return (await api.saveWorld(latest)).world;
-    }, true);
+    const world = runtime.health?.digestCommit
+        ? await saveDigestThroughPlugin(worldId, result, meta)
+        : await withRuntimeConnection(async () => {
+            const latest = (await api.getWorld(worldId)).world;
+            const saved = (latest.extractions || []).find(item => item.chatKey === meta.chatKey
+                && Number(item.from) === Number(meta.from) && Number(item.to) === Number(meta.to));
+            if (saved && JSON.stringify(saved.result) === JSON.stringify(result)
+                && JSON.stringify(saved.messageFingerprints) === JSON.stringify(meta.messageFingerprints)) return latest;
+            mergeExtraction(latest, result, meta);
+            return (await api.saveWorld(latest)).world;
+        }, true);
     updateRuntime({ world });
     // Embedding the complete world back into chat is comparatively expensive.
     // Callers processing a batch can defer this until the batch finishes while
     // the canonical world is still durably saved on every chunk.
     if (meta?.embed !== false) await embedWorldInChat(world);
     return world;
+}
+
+async function saveDigestThroughPlugin(worldId, result, { chatKey, from, to, allowStateUpdates, messageFingerprints }) {
+    // Retry the identical commit after an uncertain response. The plugin
+    // merges against the latest saved world and returns the authoritative copy.
+    const commit = { commitId: randomUuid(), result, meta: { chatKey, from, to, allowStateUpdates, messageFingerprints } };
+    return await withRuntimeConnection(async () => (await api.commitDigest(worldId, commit)).world, true);
 }
 
 async function processRange(job, epoch) {

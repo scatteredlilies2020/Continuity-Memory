@@ -25,12 +25,13 @@ function harness(fetchFn, overrides = {}) {
     const listeners = new Set();
     const settings = { retrievalMode: 'embedding-hybrid', embeddingAutoSync: true,
         embeddingProxyUrl: 'http://localhost:9999', embeddingProxyModel: 'test-model' };
-    const api = runInNewContext(`${source}\n({ rebuildEmbeddingIndex, ensureEmbeddingIndex, ensureGenerationEmbeddingIndex, queryEmbeddingMemory, inspectEmbeddingIndex, scheduleEmbeddingIndexSync, pauseEmbeddingIndexing, stopEmbeddingIndexing, resumeEmbeddingIndexing })`, {
+    const api = runInNewContext(`${source}\n({ rebuildEmbeddingIndex, ensureEmbeddingIndex, ensureGenerationEmbeddingIndex, queryEmbeddingMemory, inspectEmbeddingIndex, scheduleEmbeddingIndexSync, pauseEmbeddingIndexing, stopEmbeddingIndexing, resumeEmbeddingIndexing, holdEmbeddingIndexingForMemoryBuild })`, {
         buildEmbeddingDocuments, buildEmbeddingQuery, semanticRanksFromResponse, resolveIndexedEmbeddingProvider,
         collectionId: embeddingCollectionId,
         createVectorStorageRequester: () => createVectorStorageRequester(fetchFn, { portable: false }), vectorStorageError,
         embeddingRetryDelay, isRetryableEmbeddingError, checkRetrievalDeadline, embeddingCoverageReady, asRoleplayBlockingError,
         getSettings: () => settings, getRequestHeaders: () => ({}), runtime,
+        getProcessingCoverage: () => ({ processed: 80, total: 120, buffered: 20 }),
         onRuntimeChange: listener => { listeners.add(listener); return () => listeners.delete(listener); },
         updateRuntime: patch => { Object.assign(runtime, patch); for (const listener of listeners) listener(runtime); },
         AbortController, DOMException, setTimeout, clearTimeout, console, ...overrides,
@@ -393,6 +394,69 @@ test('automatic checks respect an explicitly paused or stopped embedding build',
         assert.equal(calls, 0);
         assert.equal(runtime.embeddingIndex.status, status);
     }
+});
+
+test('automatic timer and reply catch-up skip indexing below 80% of eligible messages', async () => {
+    let processed = 79;
+    let calls = 0;
+    const { api, runtime } = harness(async url => {
+        calls++;
+        return json(url.endsWith('/list') ? [] : { ok: true });
+    }, { getProcessingCoverage: () => ({ processed, total: 120, buffered: 20 }) });
+    api.scheduleEmbeddingIndexSync(runtime.world, 0);
+    await api.ensureGenerationEmbeddingIndex(runtime.world);
+    assert.equal((await api.queryEmbeddingMemory(runtime.world, [])).size, 0);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(calls, 0);
+
+    processed = 80;
+    await api.ensureGenerationEmbeddingIndex(runtime.world);
+    assert.ok(calls > 0);
+});
+
+test('memory Build drains one in-flight batch and suppresses queued and manually started vectors until released', async () => {
+    const started = deferred(), release = deferred();
+    const batches = [];
+    const saved = new Set();
+    const { api, runtime } = harness(async (url, options) => {
+        if (url.endsWith('/list')) return json([...saved]);
+        const items = JSON.parse(options.body).items;
+        batches.push(items.map(item => item.hash));
+        if (batches.length === 1) { started.resolve(); await release.promise; }
+        for (const item of items) saved.add(item.hash);
+        return json({ ok: true });
+    });
+    const indexing = api.ensureEmbeddingIndex(runtime.world);
+    await within(started.promise);
+    api.scheduleEmbeddingIndexSync(runtime.world, 0);
+    const hold = api.holdEmbeddingIndexingForMemoryBuild();
+    const changed = runtime.world = { ...world(), revision: 2 };
+    api.scheduleEmbeddingIndexSync(changed, 0);
+    assert.equal((await api.resumeEmbeddingIndexing(changed)).status, 'paused');
+    release.resolve();
+    await hold.settled;
+    assert.equal((await indexing).status, 'paused');
+    hold.release();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(batches.length, 1, 'release must not restart any earlier request');
+    assert.equal((await api.resumeEmbeddingIndexing(changed)).status, 'ready');
+    assert.equal(batches.length, 3, 'finished records should be reused');
+});
+
+test('a vector request queued behind a browser lock cannot index a pre-Build snapshot after release', async () => {
+    const acquired = deferred(), unlock = deferred();
+    let calls = 0;
+    const { api, runtime } = harness(async () => { calls++; return json([]); }, {
+        navigator: { locks: { request: async (_name, run) => { acquired.resolve(); await unlock.promise; return run(); } } },
+    });
+    const indexing = api.ensureEmbeddingIndex(runtime.world);
+    await within(acquired.promise);
+    const hold = api.holdEmbeddingIndexingForMemoryBuild();
+    await hold.settled;
+    hold.release();
+    unlock.resolve();
+    assert.equal((await indexing).status, 'superseded');
+    assert.equal(calls, 0);
 });
 
 test('a reply lookup wakes a partial build and returns local fallback immediately', async () => {

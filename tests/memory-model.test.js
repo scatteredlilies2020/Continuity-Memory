@@ -200,6 +200,40 @@ test('a validated character profile replacement cannot re-merge rejected stored 
     assert.equal('_validatedProfileReplace' in target.entities[0], false);
 });
 
+test('an empty validated profile clears a stored description and its typed details', () => {
+    const target = world();
+    target.entities.push({
+        id: 'elara', name: 'Elara Honda', type: 'person', aliases: [], importance: 4,
+        description: 'Role/background: Severus Snape is Potions Master.',
+        profile: { roleBackground: ['Severus Snape is Potions Master'] },
+    });
+    const result = extraction({
+        entities: [{ name: 'Elara Honda', type: 'person', description: '', profile: {},
+            _validatedProfileReplace: true, _profileValidationVersion: EXTRACTION_VERSION }],
+        events: [],
+    });
+
+    mergeExtraction(target, result, { chatKey: 'chat', from: 8, to: 15, allowStateUpdates: true });
+
+    assert.equal(target.entities[0].description, '');
+    assert.equal(target.entities[0].profile, undefined);
+});
+
+test('replaying saved extraction data cannot restore a clause belonging to a different character', () => {
+    const target = world();
+    target.entities.push({ id: 'prof', name: 'Severus Snape', aliases: ['Snape'], type: 'person' });
+    const result = extraction({
+        entities: [{ name: 'Elara Honda', type: 'person', aliases: [],
+            description: 'Role/background: Snape is Potions Master, Severus Snape’s apprentice; Age/demographics: 15 years old.' }],
+        events: [],
+    });
+
+    mergeExtraction(target, result, { chatKey: 'chat', from: 8, to: 15, allowStateUpdates: true, replayStoredExtraction: true });
+
+    assert.equal(target.entities.find(entity => entity.name === 'Elara Honda').description,
+        'Role/background: Severus Snape’s apprentice; Age/demographics: 15 years old.');
+});
+
 test('promotes a stored historical tail snapshot without re-merging durable memory', () => {
     const target = world();
     const result = extraction({
