@@ -167,6 +167,55 @@ test('completed receipt skips the entire conversion tree on restart without chan
     t.mock.restoreAll();
 });
 
+test('a storage directory whose reported birth time changes keeps its completed receipt', async t => {
+    const { dirs } = await fixture(t);
+    await seedVector(dirs, 'moving_birthtime');
+    assert.equal((await restartedSweep(dirs)).receipt.saved, true);
+    // f2fs, the filesystem of Android's /data, reports the latest change as a
+    // directory's birth time, so it differs once the receipt is written inside.
+    const originalStat = fs.lstat;
+    t.mock.method(fs, 'lstat', async function(file, ...args) {
+        const stat = await originalStat.call(this, file, ...args);
+        if (file !== dirs.root) return stat;
+        const moved = Object.create(Object.getPrototypeOf(stat), Object.getOwnPropertyDescriptors(stat));
+        moved.birthtimeMs += 60000;
+        return moved;
+    });
+    t.mock.method(fs, 'readdir', () => { throw new Error('A changed birth time must not force a storage scan'); });
+    const restart = await restartedSweep(dirs);
+    assert.equal(restart.status, 'complete', JSON.stringify(restart.errors));
+    assert.equal(restart.receipt.loaded, true);
+    assert.equal(restart.receipt.warning, null);
+    t.mock.restoreAll();
+});
+
+test('a completed receipt from a different storage directory is never trusted', async t => {
+    const { dirs } = await fixture(t);
+    const seeded = await seedVector(dirs, 'replaced_directory');
+    assert.equal((await restartedSweep(dirs)).receipt.saved, true);
+    // A deleted and recreated directory is a different inode, even at the same path.
+    const originalStat = fs.lstat;
+    const originalRead = fs.readFile;
+    let reads = 0;
+    t.mock.method(fs, 'lstat', async function(file, ...args) {
+        const stat = await originalStat.call(this, file, ...args);
+        if (file !== dirs.root) return stat;
+        const replaced = Object.create(Object.getPrototypeOf(stat), Object.getOwnPropertyDescriptors(stat));
+        replaced.ino = stat.ino + 1;
+        return replaced;
+    });
+    t.mock.method(fs, 'readFile', function(file, ...args) {
+        if (file === seeded.file) reads++;
+        return originalRead.call(this, file, ...args);
+    });
+    const restart = await restartedSweep(dirs);
+    assert.equal(restart.status, 'complete', JSON.stringify(restart.errors));
+    assert.equal(restart.receipt.loaded, false);
+    assert.equal(restart.receipt.saved, true);
+    assert.ok(reads > 0, 'A receipt that belongs to another directory must not suppress validation');
+    t.mock.restoreAll();
+});
+
 test('missing, corrupt, outdated, unfinished and foreign receipts never suppress verification', async t => {
     const { dirs } = await fixture(t);
     const seeded = await seedVector(dirs, 'receipt_fallback');

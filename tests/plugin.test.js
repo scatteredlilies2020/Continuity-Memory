@@ -53,6 +53,17 @@ async function call(handler, root, { body = {}, params = {}, query = {}, headers
     return { status, payload };
 }
 
+// A fixed number of polls is a race on a slow or busy machine: saving Digest and
+// Chronicle shards legitimately takes longer there. Wait on time instead.
+async function settledJob(router, root, jobId, { timeoutMs = 20000 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        const job = (await call(router.routes.get('GET /extraction-jobs/:id'), root, { params: { id: jobId } })).payload.job;
+        if (job.status === 'complete' || job.status === 'error' || Date.now() >= deadline) return job;
+        await new Promise(resolve => setTimeout(resolve, 5));
+    }
+}
+
 // Reproduce real pre-update disk formats, not just a changed version number.
 async function legacyDiskWorld(root, id, version) {
     const worlds = path.join(root, 'continuity-memory', 'worlds');
@@ -606,12 +617,7 @@ test('detached extraction jobs remain separate from roleplay generation and save
     assert.equal(started.status, 202);
     const jobId = started.payload.job.id;
     let job;
-    for (let attempt = 0; attempt < 50; attempt++) {
-        const status = await call(router.routes.get('GET /extraction-jobs/:id'), root, { params: { id: jobId } });
-        job = status.payload.job;
-        if (job.status === 'complete' || job.status === 'error') break;
-        await new Promise(resolve => setTimeout(resolve, 5));
-    }
+    job = await settledJob(router, root, jobId);
     assert.equal(job.status, 'complete', job.error);
     assert.equal(attempts, 2);
     assert.equal(job.messages, 1);
@@ -678,12 +684,7 @@ test('detached incomplete records retry with feedback before committing any cove
     assert.equal(started.status, 202);
     const jobId = started.payload.job.id;
     let job;
-    for (let attempt = 0; attempt < 50; attempt++) {
-        const status = await call(router.routes.get('GET /extraction-jobs/:id'), root, { params: { id: jobId } });
-        job = status.payload.job;
-        if (job.status === 'complete' || job.status === 'error') break;
-        await new Promise(resolve => setTimeout(resolve, 5));
-    }
+    job = await settledJob(router, root, jobId);
     assert.equal(job.status, 'complete', job.error);
     assert.equal(attempts, 2);
     assert.equal(job.messages, 1);
@@ -774,12 +775,7 @@ for (const scenario of ['incomplete fact', 'chronicle recovery', 'plain prose re
     assert.equal(started.status, 202);
     const jobId = started.payload.job.id;
     let job;
-    for (let attempt = 0; attempt < 50; attempt++) {
-        const status = await call(router.routes.get('GET /extraction-jobs/:id'), root, { params: { id: jobId } });
-        job = status.payload.job;
-        if (job.status === 'complete' || job.status === 'error') break;
-        await new Promise(resolve => setTimeout(resolve, 5));
-    }
+    job = await settledJob(router, root, jobId);
     const loaded = await call(router.routes.get('GET /worlds/:id'), root, { params: { id: worldId } });
     const world = loaded.payload.world;
     const success = scenario === 'chronicle recovery' || scenario === 'plain prose recovery';
@@ -880,12 +876,7 @@ test('detached jobs report source tokens and promote Recursive Chronicle without
     });
     const jobId = started.payload.job.id;
     let job;
-    for (let attempt = 0; attempt < 100; attempt++) {
-        const status = await call(router.routes.get('GET /extraction-jobs/:id'), root, { params: { id: jobId } });
-        job = status.payload.job;
-        if (job.status === 'complete' || job.status === 'error') break;
-        await new Promise(resolve => setTimeout(resolve, 5));
-    }
+    job = await settledJob(router, root, jobId);
     assert.equal(job.status, 'complete', job.error);
     assert.equal(job.inputTokens, 321);
     assert.equal(job.phase, 'complete');
@@ -957,11 +948,7 @@ test('Chronicle-only jobs recover transport, JSON and provenance problems withou
     } });
     assert.equal(started.status, 202);
     let job;
-    for (let attempt = 0; attempt < 200; attempt++) {
-        job = (await call(router.routes.get('GET /extraction-jobs/:id'), root, { params: { id: started.payload.job.id } })).payload.job;
-        if (job.status === 'complete' || job.status === 'error') break;
-        await new Promise(resolve => setTimeout(resolve, 10));
-    }
+    job = await settledJob(router, root, started.payload.job.id);
     assert.equal(job.status, 'complete', job.error || job.validation);
     assert.equal(job.hierarchyError, '');
     assert.equal(job.chronicle, 2);

@@ -28,9 +28,13 @@ export function storageMigrationReceiptFile(dirs) {
 
 async function receiptOwner(dirs) {
     await assertPlainStoragePath(dirs.root, { directory: true });
+    // Device and inode identify this storage directory across restarts. Its
+    // birth time is left out on purpose: f2fs, the filesystem of Android's
+    // /data, reports the latest change instead of the creation, so writing the
+    // receipt into the directory would make every later owner differ.
     const stat = await fs.lstat(dirs.root);
     return crypto.createHash('sha256').update(JSON.stringify([
-        os.hostname(), path.resolve(dirs.root), stat.dev, stat.ino, stat.birthtimeMs,
+        os.hostname(), path.resolve(dirs.root), stat.dev, stat.ino,
     ])).digest('hex');
 }
 
