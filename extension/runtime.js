@@ -138,7 +138,7 @@ export function invalidateRuntimeWork(reason = 'Chat changed while memory proces
     cancelExtractionReview(reason);
     runtime.generation++;
     const queued = runtime.queue.splice(0);
-    for (const job of queued) job.reject?.(new Error(reason));
-    updateRuntime({ progress: null, retryStatus: reason });
+    for (const job of queued) job.resolve?.({ cancelled: true, messages: 0, chunks: 0 });
+    updateRuntime({ status: runtime.paused ? 'paused' : 'idle', progress: null, retryStatus: reason });
     return { invalidated: runtime.processing || queued.length > 0, queued: queued.length };
 }

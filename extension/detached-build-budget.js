@@ -23,3 +23,27 @@ export function remainingDetachedBytes(value, remaining = MAX_DETACHED_BUILD_BYT
     }
     return remaining;
 }
+
+// Explicit builds can pack more than the conservative in-tab initiation path
+// without changing the wire cap. Measure one prepared task at a time.
+export function remainingPinnedBytes(value, remaining = MAX_DETACHED_BUILD_BYTES) {
+    return remaining - new TextEncoder().encode(JSON.stringify(value) ?? '').byteLength;
+}
+
+// When the oldest section can't fit with its fallback tree, try a shallower
+// tree, then shorter contiguous source sections. Never clip a source message.
+export async function fitFirstPinnedTask(chunk, prepare, split) {
+    const pending = [];
+    for (let current = chunk; current;) {
+        for (const depth of [Infinity, 1, 0]) {
+            if (current.messages.length === 1 && depth !== Infinity) break;
+            const result = await prepare(current, depth);
+            if (result) return { ...result, chunk: current, pending };
+        }
+        const parts = await split(current);
+        if (!parts) break;
+        pending.unshift(parts[1]);
+        current = parts[0];
+    }
+    return null;
+}

@@ -2,13 +2,13 @@ import { eventSource, event_types, extension_prompt_roles, extension_prompt_type
 import { getContext } from '/scripts/st-context.js';
 import { getTokenCountAsync } from '/scripts/tokenizers.js';
 import { oai_settings, promptManager } from '/scripts/openai.js';
-import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3';
-import { captureChatCompletionOverhead, captureTextCompletionOverhead, reduceChatContext } from './context-reducer.js?belief-wording=4&prepared-recall=1&pending-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=1';
-import { applyExtractionRequestSettings, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maintainChronicleHierarchy, maybeAutoExtract, repairDivergedBranch, startPinnedBuild, syncChangedExtractions } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=1';
+import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1';
+import { captureChatCompletionOverhead, captureTextCompletionOverhead, reduceChatContext } from './context-reducer.js?belief-wording=4&prepared-recall=1&pending-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
+import { applyExtractionRequestSettings, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maintainChronicleHierarchy, maybeAutoExtract, repairDivergedBranch, startPinnedBuild, syncChangedExtractions } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
 import { buildMemoryPrompt, prepareRetrievalCorpus } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1';
-import { invalidateRuntimeWork, invalidateStoryWork, isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30';
+import { invalidateRuntimeWork, invalidateStoryWork, isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { getBoundWorldId, getChatKey, getSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
-import { ensureCurrentChatMemory, initUI, refreshModelProfiles, renderChronicleTokenCount, renderRuntime, refreshWorlds, restorePendingExtractionReview } from './ui.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=3&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=2&settings-status=1&clear-problems=2&historical-recall=1&embedding-discovery=3&model-selection=1&connection-memory=1&continuity-recheck=1&storage-conversion=1&tail-recovery=1&device-alias=1&portable-vectors=1&cache-status=1&branch-vectors=1&chronicle-defer=3&chronicle-token-meter=1&digest-narrative=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&request-idle=1&pinned-builds=1';
+import { ensureCurrentChatMemory, initUI, refreshModelProfiles, renderChronicleTokenCount, renderRuntime, refreshWorlds, restorePendingExtractionReview } from './ui.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=3&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=2&settings-status=1&clear-problems=2&historical-recall=1&embedding-discovery=3&model-selection=1&connection-memory=1&continuity-recheck=1&storage-conversion=1&tail-recovery=1&device-alias=1&portable-vectors=1&cache-status=1&branch-vectors=1&chronicle-defer=3&chronicle-token-meter=1&digest-narrative=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&request-idle=1&pinned-builds=7';
 import { resolveInjectionPlacement } from './injection-placement.js';
 import { clearPromptManagerInjection, configurePromptManagerInjection } from './prompt-manager-injection.js';
 import { blankSavedPromptMemory, isUnsavedPromptExport } from './preset-leak-guard.js';
@@ -17,9 +17,9 @@ import { injectionScope, latestAvailableWorld, prepareInjectionSnapshot, readyIn
 import { getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { resolveDeletedChatBinding, resolveRenamedChatBinding } from './chat-ownership.js?v=0.15.0-testing.30';
 import { collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
-import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=1';
+import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
 import { previewRetrieval } from './retrieval-preview.js?pending-recovery=1';
-import { isTransientApiError } from './errors.js?v=0.15.0-testing.30';
+import { isTransientApiError } from './errors.js?network-retry=1';
 import { asRoleplayBlockingError, isRoleplayBlockingError, roleplaySourceMessages, shouldGateRoleplayGeneration, sourceMutationPolicy } from './generation-policy.js?v=0.15.0-testing.30&output-recovery=1';
 import { ensureGenerationMemory, ensureGenerationSourceSync, waitForGenerationTask } from './generation-readiness.js?catchup-gate=3&output-recovery=1&source-sync=1';
 import { fitGenerationMemory } from './generation-context-budget.js';
@@ -32,10 +32,10 @@ import { activeChronicleNodes, chronicleSize, nextChroniclePromotion } from './c
 import { buildPlanningEvidence, createContinuityContextBridge } from './context-bridge.js?v=0.15.0-testing.30';
 
 import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1';
-import { expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=1';
+import { expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
 import { getGenerationTiming, timeGenerationStep } from './generation-timing.js';
 import { notifyHealthProblem } from './health-status.js?storage-recovery=2&clear-problems=2&historical-recall=1&catchup-gate=3&chronicle-defer=3&digest-narrative=1&request-idle=1';
-import { mountPinnedBuilds } from './pinned-builds.js';
+import { mountPinnedBuilds } from './pinned-builds.js?build-lock=5';
 
 const PROMPT_KEY = 'continuity_memory_context';
 let pinnedBuilds;
@@ -794,7 +794,7 @@ function scheduleMutationSync(delay = 350, requireDivergenceRepair = false) {
 
 async function onChatChanged() {
     const chatKey = getChatKey();
-    pinnedBuilds?.render();
+    void pinnedBuilds?.refresh();
     if (chatKey !== lastOpenedChatKey) automaticWorkChatKey = null;
     lastOpenedChatKey = chatKey;
     cancelGenerationRetrieval();
@@ -895,17 +895,19 @@ async function onChatRenamed(eventData) {
 }
 
 async function init() {
-    const templateResponse = await fetch(new URL('./settings.html?v=0.15.0-testing.34&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&clear-problems=2&rebuild-controls=1&continuity-recheck=1&model-selection=1&connection-memory=1&mobile-buttons=1&storage-conversion=1&build-memory-budget=3', import.meta.url));
+    const templateResponse = await fetch(new URL('./settings.html?v=0.15.0-testing.34&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&clear-problems=2&rebuild-controls=1&continuity-recheck=1&model-selection=1&connection-memory=1&mobile-buttons=1&storage-conversion=1&build-memory-budget=3&build-lock=2', import.meta.url));
     if (!templateResponse.ok) throw new Error(`Could not load settings template: ${templateResponse.status} ${templateResponse.statusText}`);
     const html = $(await templateResponse.text());
     const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!container) throw new Error('Extensions settings container was not found.');
     container.appendChild(html[0]);
-    pinnedBuilds = mountPinnedBuilds({ host: document.getElementById('top-settings-holder'), api, getChatKey, getSettings,
+    pinnedBuilds = mountPinnedBuilds({ host: document.getElementById('continuity_build_lock'), api, getChatKey, getSettings,
         start: async chatKey => {
             const epoch = runtime.generation;
             const settings = getSettings();
-            if (settings.reviewBeforeCommit || !(await api.health()).detachedJobs) throw new Error('Background builds require the server plugin and review-before-saving turned off.');
+            const health = await api.health();
+            if (settings.reviewBeforeCommit || !health.detachedJobs) throw new Error('Background builds require the server plugin and review-before-saving turned off.');
+            if (!health.detachedLazyBuildLock) throw new Error('Restart SillyTavern to load the updated background Build Lock.');
             if (getChatKey() !== chatKey || runtime.generation !== epoch) throw new Error('The chat changed before the build was submitted.');
             const world = await ensureCurrentChatMemory(true);
             if (!world?.id) throw new Error('Could not load this chat’s memory.');

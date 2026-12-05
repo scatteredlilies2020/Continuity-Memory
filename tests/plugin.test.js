@@ -8,6 +8,7 @@ import { pruneWorldShards, waitForStorageMaintenance, withShardWorldLock } from 
 import { readStorageJson } from '../plugin/storage-json.js';
 import { waitForStorageMigration } from '../plugin/storage-migration.js';
 import { applyManualMemoryEdit } from '../extension/memory-edit.js';
+import { DETACHED_DIGEST_PROMPT } from '../extension/digest-request.js';
 
 function mockRouter() {
     const routes = new Map();
@@ -618,8 +619,10 @@ test('detached extraction jobs remain separate from roleplay generation and save
         states: [], relationships: [], events: [], threads: [], backgrounds: [],
     };
     let attempts = 0;
+    const dispatched = [];
     const fetchImpl = async (_url, options) => {
         attempts++;
+        dispatched.push(JSON.parse(options.body));
         if (attempts === 1) {
             return await new Promise((_, reject) => {
                 options.signal.addEventListener('abort', () => reject(options.signal.reason || new Error('aborted')), { once: true });
@@ -646,20 +649,63 @@ test('detached extraction jobs remain separate from roleplay generation and save
     });
     assert.equal(started.status, 202);
     const jobId = started.payload.job.id;
+    const chatKey = 'character:chat';
+    const route = router.routes.get('POST /extraction-jobs');
+    const inspect = await call(router.routes.get('POST /extraction-jobs/lock'), root, { body: { worldId, chatKey, inspectOnly: true } });
+    assert.deepEqual(inspect.payload.job.sourceIndexes, [0]);
+    assert.equal(inspect.payload.job.pinned, false);
+    const plan = { worldId, chatKey, requestId: 'source-adopt', sourcePlan: {
+        messages: [{ ...task.messages[0], isUser: true },
+            { ...task.messages[0], isUser: false, index: 1, text: 'Alice makes another cup. The sign reads $&.' }],
+        requests: { request: { ...task.request, messages: [{ role: 'user', content: DETACHED_DIGEST_PROMPT }] } },
+        chunkTokens: 1000, groupSize: 2,
+    } };
+    const locked = await call(route, root, { body: plan });
+    assert.equal(locked.status, 200);
+    assert.equal(locked.payload.job.id, jobId);
+    assert.equal(locked.payload.job.pinned, true);
+    assert.equal(locked.payload.job.reason, 'manual');
+    assert.equal(locked.payload.job.pendingSourceMessages, 1);
+    const repeated = await call(route, root, { body: plan });
+    assert.equal(repeated.payload.job.id, jobId);
+    const ordinaryStop = await call(router.routes.get('DELETE /extraction-jobs/:id'), root, { params: { id: jobId } });
+    assert.equal(ordinaryStop.status, 200);
+    assert.equal(ordinaryStop.payload.job.pinned, true);
     let job;
     job = await settledJob(router, root, jobId);
     assert.equal(job.status, 'complete', job.error);
-    assert.equal(attempts, 2);
-    assert.equal(job.messages, 1);
+    assert.equal(attempts, 3);
+    const prompt = dispatched.at(-1).messages[0].content;
+    assert.match(prompt, /KNOWN CONTINUITY RECORDS[\s\S]*without sugar/);
+    assert.match(prompt, /Alice makes another cup\. The sign reads \$&\./);
+    assert.doesNotMatch(prompt, /CONTINUITY_DETACHED_DIGEST_PROMPT/);
+    assert.equal(job.messages, 2);
     const loaded = await call(router.routes.get('GET /worlds/:id'), root, { params: { id: worldId } });
-    assert.equal(loaded.payload.world.capsules.length, 1);
+    assert.equal(loaded.payload.world.capsules.length, 2);
     assert.match(loaded.payload.world.storySoFar['character:chat'].text, /Alice begins the morning/);
-    assert.equal(loaded.payload.world.storySoFar['character:chat'].to, 0);
+    assert.equal(loaded.payload.world.storySoFar['character:chat'].to, 1);
     assert.equal(loaded.payload.world.facts.some(item => item.subject === 'Alice' && item.value === 'without sugar'), true);
-    assert.equal(loaded.payload.world.sources['character:chat'].processedMessages.length, 1);
+    assert.equal(loaded.payload.world.sources['character:chat'].processedMessages.length, 2);
     assert.equal(loaded.payload.world.capsules[0].sourceScenarioContext[0].text,
         'Setting: Teleportation cannot cross salt water.');
     assert.ok(!loaded.payload.world.capsules[0].chronicleText.includes('Teleportation'));
+
+    // Starting with no existing job also accepts before prompting. The server
+    // then drains more than one batch without another request from the browser.
+    const standalone = { ...plan, chatKey: 'another-chat', requestId: 'source-fresh', sourcePlan: {
+        ...plan.sourcePlan,
+        messages: [0, 1, 2].map(index => ({ index, name: 'Alice', text: 'Alice makes tea.', isUser: false })),
+    } };
+    const accepted = await call(route, root, { body: standalone });
+    assert.equal(accepted.status, 202);
+    assert.equal(accepted.payload.job.status, 'queued');
+    assert.equal(accepted.payload.job.pendingSourceMessages, 3);
+    const standaloneJob = await settledJob(router, root, accepted.payload.job.id);
+    assert.equal(standaloneJob.status, 'complete', standaloneJob.error);
+    assert.equal(standaloneJob.chunks, 2);
+    assert.equal(standaloneJob.messages, 3);
+    const retried = await call(route, root, { body: standalone });
+    assert.equal(retried.payload.job.id, standaloneJob.id);
 });
 
 test('detached incomplete records retry with feedback before committing any coverage', async t => {

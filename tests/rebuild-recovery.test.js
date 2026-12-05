@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { processAdaptiveExtractionChunks } from '../extension/extraction-recovery.js';
+import { isRuntimeCancellation } from '../extension/runtime.js';
 
 const engine = await readFile(new URL('../extension/engine.js', import.meta.url), 'utf8');
 
@@ -11,6 +12,37 @@ function engineFunction(name, end, context) {
     const source = engine.slice(start, engine.indexOf(end, start)).replace('export ', '');
     return runInNewContext(`${source}\n${name}`, context);
 }
+
+test('Digest queue treats normal cancellation as stopped without logging a problem', async () => {
+    const runQueue = async (error, { stale = false } = {}) => {
+        let result;
+        let rejection;
+        const runtime = { generation: 0, queue: [{ resolve: value => { result = value; }, reject: reason => { rejection = reason; } }] };
+        const start = engine.indexOf('async function processQueue()');
+        const processQueue = runInNewContext(engine.slice(start, engine.indexOf('export function enqueueRange', start)) + '\nprocessQueue', {
+            runtime, isRuntimeCancellation, isRateLimitError: () => false, queueMicrotask: () => {},
+            updateRuntime: patch => Object.assign(runtime, patch),
+            processRange: async () => {
+                if (stale) Object.assign(runtime, { generation: 1, status: 'idle', lastValidation: 'Current chat status' });
+                throw error;
+            },
+        });
+        await processQueue();
+        assert.equal(runtime.processing, false);
+        return { runtime, result, rejection };
+    };
+    const stopped = await runQueue(new Error('Processing stopped; pending results were discarded.'));
+    assert.equal(stopped.result.cancelled, true);
+    assert.equal(stopped.runtime.status, 'idle');
+    assert.equal(stopped.runtime.lastError, '');
+    const late = await runQueue(new Error('Old request failed'), { stale: true });
+    assert.equal(late.result.cancelled, true);
+    assert.equal(late.runtime.lastValidation, 'Current chat status');
+    assert.equal(late.runtime.lastError, '');
+    const actual = await runQueue(new Error('Authentication failed.'));
+    assert.equal(actual.runtime.status, 'error');
+    assert.equal(actual.rejection.message, 'Authentication failed.');
+});
 
 test('Chronicle maintenance locks before storage awaits and refuses stale chat results', async () => {
     let resolveWorld;

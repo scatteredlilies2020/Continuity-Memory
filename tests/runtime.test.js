@@ -3,10 +3,11 @@ import test from 'node:test';
 import { invalidateRuntimeWork, invalidateStoryWork, isRuntimeCancellation, pauseRuntime, RUNTIME_CANCELLED_CODE, runtime, STORY_RUNTIME_STATUSES, stopRuntime, stopRuntimeTask, updateRuntime } from '../extension/runtime.js';
 
 test('a source mutation invalidates in-flight work and clears queued stale ranges', () => {
-    const rejected = [];
+    const cancelled = [];
     const original = {
         generation: runtime.generation,
         processing: runtime.processing,
+        status: runtime.status,
         queue: runtime.queue,
         progress: runtime.progress,
         retryStatus: runtime.retryStatus,
@@ -14,8 +15,8 @@ test('a source mutation invalidates in-flight work and clears queued stale range
     runtime.generation = 7;
     runtime.processing = true;
     runtime.queue = [
-        { reject: error => rejected.push(error.message) },
-        { reject: error => rejected.push(error.message) },
+        { resolve: result => cancelled.push(result) },
+        { resolve: result => cancelled.push(result) },
     ];
     runtime.progress = { current: 1, total: 1 };
     try {
@@ -24,7 +25,7 @@ test('a source mutation invalidates in-flight work and clears queued stale range
         assert.deepEqual(runtime.queue, []);
         assert.equal(runtime.progress, null);
         assert.equal(runtime.retryStatus, 'Source message deleted.');
-        assert.deepEqual(rejected, ['Source message deleted.', 'Source message deleted.']);
+        assert.deepEqual(cancelled, Array(2).fill({ cancelled: true, messages: 0, chunks: 0 }));
         assert.deepEqual(result, { invalidated: true, queued: 2 });
     } finally {
         Object.assign(runtime, original);

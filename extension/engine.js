@@ -1,4 +1,5 @@
-import { digestExtractionSchema, schemaFieldGuide, formatStructuredResponseGuide, EXTRACTION_OUTPUT_CHECK, DIGEST_EXTRACTION_FIELD_GUIDE, assertCompleteExtractionRecords, extractionCompletenessFeedback, normalizeDigestNarrative } from './extraction-contract.js?digest-narrative=1';
+import { buildDigestPrompts, DETACHED_DIGEST_PROMPT, splitDetachedMessages } from './digest-request.js';
+import { digestExtractionSchema, schemaFieldGuide, formatStructuredResponseGuide, assertCompleteExtractionRecords, extractionCompletenessFeedback, normalizeDigestNarrative } from './extraction-contract.js?digest-narrative=1';
 import { LEGACY_DIGEST_RESCAN_MESSAGE } from './legacy-support.js';
 import { extractMessageFromData, generateRaw, getRequestHeaders } from '/script.js';
 import { getContext } from '/scripts/st-context.js';
@@ -7,11 +8,11 @@ import { ConnectionManagerRequestService } from '/scripts/extensions/shared.js';
 import { resolveMemoryPrefill, prepareMemoryRequest, sendMemoryProfileRequest, prepareDetachedPrefills, generateEndpointMemory } from './preset-prefill-host.js?pending-recovery=1&historical-recall=1';
 import { memoryRequestMessages, responseWithPrefill, decodeMemoryResponse, memoryWireRequest } from './preset-prefill.js';
 import { oai_settings, openai_setting_names, openai_settings, proxies } from '/scripts/openai.js';
-import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3';
+import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1';
 import { analyzeBranchDivergence, analyzeCoverage, analyzeTailRollback, EXTRACTION_VERSION } from './coverage.js';
-import { isRateLimitError, isTransientApiError } from './errors.js';
+import { isRateLimitError, isTransientApiError } from './errors.js?network-retry=1';
 import { collectFingerprintMessages, collectMemoryEligibleMessages, findChangedExtractions, fingerprintMessage } from './message-digest.js?v=0.15.0-testing.30';
-import { planExtractionOutput, resolveExtractionChunk } from './extraction-budget.js?pending-recovery=1&output-planning=1&digest-narrative=1';
+import { resolveExtractionChunk } from './extraction-budget.js?pending-recovery=1&output-planning=1&digest-narrative=1';
 import { CHRONICLE_PROSE_FORMAT, CHRONICLE_PROSE_SYSTEM, normalizeChronicleProse, normalizeHierarchyResult } from './hierarchy-result.js?prose-promotion=1';
 import { validateChronicleProvenance, validateExtractionProvenance, chronicleProvenanceSources } from './chronicle-provenance.js';
 import { captureScenarioContext } from './scenario-context.js';
@@ -30,18 +31,15 @@ import { outputTokenPayload } from './model-compatibility.js?v=0.15.0-testing.30
 import { authoritativeMetaBoundaries, formatExtractionMessages, inWorldSourceEvidence, precedingUserAttributionContext } from './extraction-context.js?v=0.15.0-testing.37&chronicle-summary-recovery=1';
 import { embedWorldInChat } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { connectionProfileModel, isolatedProfileOptions, isolatedProfilePayload } from './profile-request-policy.js?v=0.15.0-testing.30';
-import { buildChronicleProseSystemPrompt, buildExtractionSystemPrompt, DEFAULT_CHRONICLE_SYSTEM_PROMPT, DEFAULT_CHRONICLE_TASK_TEMPLATE, DEFAULT_EXTRACTION_SYSTEM_PROMPT, DEFAULT_EXTRACTION_TASK_TEMPLATE, renderPromptTemplate, rewriteDigestNarrativeInstructions } from './prompts.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&prose-promotion=1&digest-narrative=1';
-import { applySourceAttributionFailClosed, canonicalFactReference, sanitizeReconciliationMetadata } from './reconciliation-policy.js?v=0.15.0-testing.30&historical-recall=1&profile-owner=2';
+import { buildChronicleProseSystemPrompt, buildExtractionSystemPrompt, DEFAULT_CHRONICLE_SYSTEM_PROMPT, DEFAULT_CHRONICLE_TASK_TEMPLATE, DEFAULT_EXTRACTION_SYSTEM_PROMPT, renderPromptTemplate } from './prompts.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&prose-promotion=1&digest-narrative=1';
+import { applySourceAttributionFailClosed, sanitizeReconciliationMetadata } from './reconciliation-policy.js?v=0.15.0-testing.30&historical-recall=1&profile-owner=2';
 import { getBoundWorldId, getChatKey, getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
 import { blockSyncedRecovery } from './synced-recovery-policy.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { buildThinkingRequest, isMandatoryThinkingError, isThinkingControlError, mandatoryThinkingPayload, shouldSendStructuredSchema, thinkingControlFallbackPayload } from './thinking-policy.js?v=0.15.0-testing.30&custom-effort=1';
-import { isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, RUNTIME_CANCELLED_CODE, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30';
+import { isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, RUNTIME_CANCELLED_CODE, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { completedDetachedWorldIsNewer, detachedProgressNeedsRefresh, latestCompletedDetachedJob } from './detached-reconnect-policy.js?v=0.15.0-testing.30';
-import { MAX_DETACHED_BUILD_CHUNKS, remainingDetachedBytes } from './detached-build-budget.js';
-import { isRunningBuild, PINNED_BUILD_REASON } from './pinned-builds.js';
-import { isActiveState, latestSourceRange } from './state-lifecycle.js';
-import { temporalContext } from './temporal-anchors.js';
-import { withholdCopiedStatusPanelRecords } from './status-panel.js';
+import { MAX_DETACHED_BUILD_CHUNKS, remainingDetachedBytes } from './detached-build-budget.js?build-lock-budget=1';
+import { isPinnedBuild, PINNED_BUILD_REASON } from './pinned-builds.js?build-lock=5';
 import { resolveProfileThinkingMode } from './story-thinking.js?v=0.15.0-testing.30';
 import { stableStoryMessages } from './story-cadence.js?v=0.15.0-testing.30';
 import { compileRollingStorySnapshot } from './story-snapshot.js?v=0.15.0-testing.30';
@@ -49,7 +47,7 @@ import { planStoryMutationRecovery } from './story-checkpoints.js?v=0.15.0-testi
 import { DIRECT_PROFILE_ID } from './direct-profile.js?v=0.15.0-testing.30';
 import { nextChroniclePromotion, chronicleCompressionGuide, validateChronicleCompression, chronicleSize } from './chronicle.js';
 import { chronicleOutputBudgetRejected, chronicleProseOutputTokens, chronicleProseRetryFeedback, chronicleRetrySources, isChronicleTruncationError, retryChroniclePromotion } from './chronicle-retry.js?pending-recovery=1&failure-reason=1&adaptive=1&prose-promotion=1';
-import { retryConnection } from './connection-retry.js?pending-recovery=1';
+import { retryConnection, waitForConnection } from './connection-retry.js?pending-recovery=1&network-retry=1';
 import { randomUuid } from './uuid.js';
 import { RECHECK_PROMPT, RECHECK_SCHEMA, recheckSourceSignature, runContinuityRecheck, applyContinuityRecheck } from './continuity-recheck.js';
 
@@ -107,17 +105,15 @@ Check every relevant representation of the mistake. In particular, update or rem
 Do not alter unrelated details, invent unsupported events, create new Digest capsules, or edit chat messages. Return JSON only.
 ${formatStructuredResponseGuide(schemaFieldGuide(correctionSchema))}`;
 
-
-const JSON_SHAPE_EXAMPLE = DIGEST_EXTRACTION_FIELD_GUIDE;
-
 let activeExtractionThinkingMode = null;
 const watchedDetachedJobs = new Set();
 const watchedPinnedBuilds = new Map();
+const planningPinnedBuilds = new Set();
 const activeDetachedJobs = new Set();
 
 onRuntimeStop(async () => {
     const ids = [...activeDetachedJobs];
-    await Promise.allSettled(ids.map(id => api.cancelExtractionJob(id)));
+    await Promise.allSettled(ids.map(id => api.cancelExtractionJob(id, { unlessPinned: true })));
 });
 
 export function applyExtractionRequestSettings(data) {
@@ -227,108 +223,6 @@ function validateResult(result, world, messages) {
     return { result, validation };
 }
 
-const CONTEXT_STOP_WORDS = new Set('a an the and are as at be by for from has have in is it of on or that the their this to was were will with'.split(' '));
-
-function contextTerms(value) {
-    return new Set((String(value || '').toLocaleLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}'-]*/gu) || [])
-        .filter(term => term.length > 1 && !CONTEXT_STOP_WORDS.has(term)));
-}
-
-function extractionStateContext(world, messages) {
-    world = withholdCopiedStatusPanelRecords(world).result;
-    const conversation = formatMessages(messages).toLocaleLowerCase();
-    const conversationTerms = contextTerms(conversation);
-    const rankedActive = (world?.states || []).filter(isActiveState).map(item => {
-        const source = latestSourceRange(item);
-        const subject = String(item.subject || '');
-        const mentioned = subject && conversation.includes(subject.toLocaleLowerCase());
-        return { item, mentioned, sourceTo: Number(source?.to ?? -1) };
-    }).sort((a, b) => Number(b.mentioned) - Number(a.mentioned) || b.sourceTo - a.sourceTo);
-    const active = [...rankedActive.filter(entry => entry.mentioned), ...rankedActive.slice(0, 12)]
-        .filter((entry, index, all) => all.findIndex(other => other.item === entry.item) === index)
-        .slice(0, 24);
-    const activeSubjects = new Set(active.map(({ item }) => String(item.subject || '').toLocaleLowerCase()));
-    const entities = (world?.entities || []).filter(entity => {
-        const names = [entity.name, ...(entity.aliases || [])].map(value => String(value || '').toLocaleLowerCase()).filter(Boolean);
-        return names.some(name => conversation.includes(name)) || activeSubjects.has(String(entity.name || '').toLocaleLowerCase());
-    }).slice(0, 30).map(entity => ({
-        targetId: entity.id,
-        name: entity.name,
-        aliases: entity.aliases || [],
-        description: String(entity.description || '').replace(/\s+/g, ' ').trim().slice(0, 600),
-    }));
-    const rankCanonical = (items, searchable, subjects, limit) => (items || []).map(item => {
-        const source = latestSourceRange(item);
-        const content = searchable(item);
-        const score = [...contextTerms(content)].reduce((total, term) => total + Number(conversationTerms.has(term)), 0)
-            + subjects(item).reduce((total, subject) => total + (subject && conversation.includes(String(subject).toLocaleLowerCase()) ? 6 : 0), 0);
-        return { item, score, sourceTo: Number(source?.to ?? -1) };
-    }).filter(entry => entry.score > 0)
-        .sort((a, b) => b.score - a.score || b.sourceTo - a.sourceTo)
-        .slice(0, limit)
-        .map(({ item }) => item);
-    const facts = rankCanonical(world?.facts,
-        item => `${item.subject || ''} ${item.predicate || ''} ${item.value || ''}`,
-        item => [item.subject], 18).map(canonicalFactReference);
-    const relationships = rankCanonical(world?.relationships,
-        item => `${item.from || ''} ${item.to || ''} ${item.kind || ''} ${item.status || ''} ${item.dynamic || ''}`,
-        item => [item.from, item.to], 12).map(item => ({
-        targetId: item.id,
-        from: item.from,
-        to: item.to,
-        kind: item.kind,
-        status: item.status,
-        dynamic: String(item.dynamic || '').replace(/\s+/g, ' ').trim().slice(0, 180),
-    }));
-    const threadCandidates = (world?.threads || []).map(item => {
-        const source = latestSourceRange(item);
-        const searchable = `${item.title || ''} ${item.detail || ''} ${(item.participants || []).join(' ')}`;
-        const score = [...contextTerms(searchable)].reduce((total, term) => total + Number(conversationTerms.has(term)), 0);
-        return { item, score, sourceTo: Number(source?.to ?? -1) };
-    }).sort((a, b) => b.score - a.score || b.sourceTo - a.sourceTo);
-    const matchedThreads = threadCandidates.filter(entry => entry.score > 0).slice(0, 8);
-    const activeThreads = matchedThreads
-        .filter((entry, index, all) => all.findIndex(other => other.item === entry.item) === index)
-        .slice(0, 12)
-        .map(({ item }) => ({
-            targetId: item.id,
-            title: item.title,
-            detail: String(item.detail || '').replace(/\s+/g, ' ').trim().slice(0, 240),
-            evidenceScope: 'Historical observation, not current status',
-        }));
-    const backgrounds = rankCanonical(world?.backgrounds,
-        item => `${item.topic || ''} ${item.summary || ''} ${(item.participants || []).join(' ')}`,
-        item => item.participants || [], 16).map(item => ({
-        targetId: item.id,
-        topic: item.topic,
-        summary: String(item.summary || '').replace(/\s+/g, ' ').trim().slice(0, 320),
-        evidenceScope: 'Historical observation, not current status',
-        certainty: item.certainty,
-    }));
-    const snapshot = Object.fromEntries(Object.entries({
-        canonicalEntities: entities,
-        activeStates: active.map(({ item }) => ({
-            targetId: item.id,
-            subject: item.subject,
-            attribute: item.attribute,
-            value: item.value,
-            scope: item.scope,
-        })),
-        knownFacts: facts,
-        canonicalRelationships: relationships,
-        knownThreads: activeThreads,
-        knownBackgrounds: backgrounds,
-    }).filter(([, records]) => records.length));
-    if (!Object.keys(snapshot).length) return '';
-    return `KNOWN CONTINUITY RECORDS (facts categorized as "character belief" are subjective, not established facts):\n${JSON.stringify(snapshot)}\nUse targetId for updates, omit unchanged records, and preserve canonical identity fields.`;
-}
-
-function extractionTemporalContext(world) {
-    const anchors = temporalContext(world, getChatKey());
-    if (!anchors.length) return '';
-    return `TEMPORAL ANCHORS:\n${JSON.stringify(anchors)}\nUse only these anchors; never infer elapsed time from message or extraction order.`;
-}
-
 async function extractChunk(messages, world = runtime.world) {
     const prepared = prepareExtractionPrompts(messages, world);
     const { prompt, fallbackPrompt, systemPrompt } = prepared;
@@ -395,52 +289,34 @@ async function extractChunk(messages, world = runtime.world) {
 
 function prepareExtractionPrompts(messages, world = runtime.world) {
     const settings = getSettings();
-    const output = planExtractionOutput(messages, settings.extractionOutputTokens);
-    const detail = settings.detail;
-    const detailInstruction = detail === 'light'
-        ? 'Capture only details likely to matter again.'
-        : detail === 'detailed'
-            ? 'Capture subtle recurring details, conditions, relationships, routines, rules, resources, and small changes as well as major developments, using whatever categories fit this scenario.'
-            : 'Capture major developments and useful recurring or persistent details without recording filler.';
-    const profileId = settings.memoryProfileId;
-    const usesStructuredSchema = requestSupportsStructuredSchema(extractionJsonSchema, profileId, 'extraction', settings.thinkingMode, true);
-    const taskTemplate = `${rewriteDigestNarrativeInstructions(settings.extractionTaskTemplate ?? DEFAULT_EXTRACTION_TASK_TEMPLATE)}\n\n${EXTRACTION_OUTPUT_CHECK}\n\n${output.guidance}`;
-    const attributionContext = precedingUserAttributionContext(getContext().chat || [], messages);
-    const taskValues = {
-        detail: detailInstruction,
-        messages: formatExtractionMessages(messages, attributionContext),
-        active_states: extractionStateContext(world, messages),
-        temporal_context: extractionTemporalContext(world),
-    };
-    const requiredPayloads = ['messages', 'active_states', 'temporal_context'];
-    const prompt = renderStructuredTaskPrompt(taskTemplate, DEFAULT_EXTRACTION_TASK_TEMPLATE, taskValues, JSON_SHAPE_EXAMPLE, usesStructuredSchema, requiredPayloads);
-    const fallbackPrompt = usesStructuredSchema
-        ? renderStructuredTaskPrompt(taskTemplate, DEFAULT_EXTRACTION_TASK_TEMPLATE, taskValues, JSON_SHAPE_EXAMPLE, false, requiredPayloads)
-        : prompt;
-    return {
-        prompt,
-        fallbackPrompt,
-        systemPrompt: buildExtractionSystemPrompt(settings.extractionSystemPrompt, settings.jbEnabled, settings.jbPrompt),
-        usesStructuredSchema,
-        responseTokens: output.responseTokens,
-    };
+    return buildDigestPrompts(messages, world, {
+        settings,
+        chatKey: getChatKey(),
+        attributionContext: precedingUserAttributionContext(getContext().chat || [], messages),
+        usesStructuredSchema: requestSupportsStructuredSchema(extractionJsonSchema, settings.memoryProfileId, 'extraction', settings.thinkingMode, true),
+    });
 }
 
 async function requestExtraction(prompt, systemPrompt, fallbackPrompt = prompt, responseTokens = extractionResponseTokens(getSettings().extractionOutputTokens)) {
     return withRuntimeConnection(() => requestStructured(prompt, systemPrompt, extractionJsonSchema, responseTokens, undefined, 'extraction', fallbackPrompt, undefined, true));
 }
 
-async function withRuntimeConnection(operation, conflicts = false) {
+async function withRuntimeConnection(operation, conflicts = false, { isCurrent = () => true, allowPaused = false } = {}) {
     const epoch = runtime.generation;
     const controller = new AbortController();
     const inspect = state => {
-        if (state.generation !== epoch || state.paused) controller.abort(Object.assign(
+        if (state.generation !== epoch || (!allowPaused && state.paused) || !isCurrent()) controller.abort(Object.assign(
             new Error('Processing stopped; saved memory was kept.'), { code: RUNTIME_CANCELLED_CODE }));
     };
     const unsubscribe = onRuntimeChange(inspect);
     inspect(runtime);
     try {
-        return await retryConnection(operation, {
+        return await retryConnection(async () => {
+            inspect(runtime);
+            controller.signal.throwIfAborted();
+            try { return await operation(); }
+            finally { inspect(runtime); }
+        }, {
             signal: controller.signal,
             retryable: error => conflicts && error.status === 409 || isTransientApiError(error),
             onRetry: (_error, delay) => updateRuntime({ retryStatus: `Connection interrupted; retrying the pending operation in ${Math.ceil(delay / 1000)}s. Completed memory is preserved.` }),
@@ -506,18 +382,6 @@ function requestSupportsStructuredSchema(jsonSchema, profileId = getSettings().m
         profileName: profile.name,
     });
     return shouldSendStructuredSchema(thinking.adapter, jsonSchema);
-}
-
-function renderStructuredTaskPrompt(template, defaultTemplate, values, schemaExample, usesStructuredSchema, required = []) {
-    const source = String(template ?? defaultTemplate);
-    const usesFormatPlaceholder = source.includes('{{format}}');
-    const format = formatStructuredResponseGuide(schemaExample, usesStructuredSchema);
-    return renderPromptTemplate(source, {
-        ...values,
-        format,
-        // Preserve custom legacy templates that explicitly use {{schema}}.
-        schema: schemaExample,
-    }, [usesFormatPlaceholder ? 'format' : 'schema', ...required]);
 }
 
 async function requestDirectStructured(prompt, systemPrompt, jsonSchema, responseLength, kind, withSchema = true, thinkingMode = getSettings().thinkingMode, signal = undefined, prefill = resolveMemoryPrefill(DIRECT_PROFILE_ID), onDispatch = undefined) {
@@ -849,37 +713,19 @@ function detachedRequestBodies({ prompt, fallbackPrompt, systemPrompt, usesStruc
     };
 }
 
-function splitDetachedMessages(messages) {
-    if (messages.length < 2) return null;
-    const weights = messages.map(message => Math.max(1, String(message.text || '').length));
-    const total = weights.reduce((sum, value) => sum + value, 0);
-    let running = 0;
-    let boundary = 1;
-    let difference = Number.POSITIVE_INFINITY;
-    for (let index = 1; index < messages.length; index++) {
-        running += weights[index - 1];
-        const candidate = Math.abs(total - running * 2);
-        if (candidate < difference) {
-            difference = candidate;
-            boundary = index;
-        }
-    }
-    return [messages.slice(0, boundary), messages.slice(boundary)];
-}
-
-function prepareDetachedTask(messages, world, budget) {
-    if (remainingDetachedBytes(messages, budget.remaining) < 0) return null;
+function prepareDetachedTask(messages, world, budget, measure = remainingDetachedBytes, splitDepth = Infinity) {
+    if (measure(messages, budget.remaining) < 0) return null;
     const prepared = prepareExtractionPrompts(messages, world);
     const requests = detachedRequestBodies(prepared);
     if (!requests) return null;
     const task = { messages, digestNarrative: true, ...requests };
-    budget.remaining = remainingDetachedBytes(task, budget.remaining) - 64;
+    budget.remaining = measure(task, budget.remaining) - 64;
     if (budget.remaining < 0) return null;
-    const split = splitDetachedMessages(messages);
+    const split = splitDepth > 0 && splitDetachedMessages(messages);
     if (split) {
         task.parts = [];
         for (const part of split) {
-            const child = prepareDetachedTask(part, world, budget);
+            const child = prepareDetachedTask(part, world, budget, measure, splitDepth - 1);
             if (!child) return null;
             task.parts.push(child);
         }
@@ -1030,13 +876,14 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
     const epoch = runtime.generation;
     const current = () => runtime.generation === epoch && getChatKey() === chatKey && getBoundWorldId() === worldId;
     let pinnedWatchId;
+    const read = operation => withRuntimeConnection(operation, false, { isCurrent: current });
     try {
         if (runtime.paused || !current()) return;
-        const health = runtime.health || await api.health();
+        const health = runtime.health || await read(() => api.health());
         if (!current()) return;
         updateRuntime({ health });
         if (!health?.detachedJobs) return;
-        const { jobs } = await api.listExtractionJobs({ worldId, chatKey });
+        const { jobs } = await read(() => api.listExtractionJobs({ worldId, chatKey }));
         if (!current()) return;
         const active = jobs.find(job => job.status === 'queued' || job.status === 'processing');
         updateRuntime({ memoryJobs: jobs, memoryJob: active || null });
@@ -1047,7 +894,7 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
             // on the pre-job revision until another page reload.
             const completed = latestCompletedDetachedJob(jobs);
             if (!completed) return;
-            const world = (await api.getWorld(worldId)).world;
+            const { world } = await read(() => api.getWorld(worldId));
             if (!current()) return;
             if (!completedDetachedWorldIsNewer(runtime.world, world, completed)) return;
             updateRuntime({
@@ -1061,7 +908,7 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
             await embedWorldInChat(world);
             return;
         }
-        if (active.reason === PINNED_BUILD_REASON) {
+        if (isPinnedBuild(active)) {
             if (watchedPinnedBuilds.get(active.id) === epoch) return;
             watchedPinnedBuilds.set(active.id, epoch);
             pinnedWatchId = active.id;
@@ -1075,7 +922,7 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
             lastValidation: 'Reconnected to a detached CM extraction running in SillyTavern.',
         });
         const completed = await waitForDetachedJob(active.id, worldId, epoch);
-        const world = (await api.getWorld(worldId)).world;
+        const { world } = await read(() => api.getWorld(worldId));
         if (!current()) return;
         updateRuntime({
             world,
@@ -1089,8 +936,8 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
         if (!current()) return;
         if (runtime.paused && isRuntimeCancellation(error)) {
             updateRuntime({ status: 'paused', progress: null, lastError: '', lastValidation: runtime.retryStatus || 'Processing paused safely.' });
-        } else if (pinnedWatchId && isRuntimeCancellation(error)) {
-            updateRuntime({ status: 'idle', progress: null, lastError: '', lastValidation: 'Background build stopped. Saved memory is kept.' });
+        } else if (isRuntimeCancellation(error)) {
+            updateRuntime({ status: 'idle', progress: null, lastError: '', lastValidation: 'Build stopped. Saved memory was kept.' });
         } else {
             updateRuntime({ status: 'error', progress: null, lastError: error.message, lastValidation: `Detached CM extraction failed: ${error.message}` });
         }
@@ -1110,59 +957,49 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
     }
 }
 
-async function processDetachedRange(job, chunks, currentWorld, { submitOnly = false, checkScope = () => {}, validateSubmission = () => {} } = {}) {
+async function processDetachedRange(job, chunks, currentWorld) {
     const epoch = runtime.generation;
     const assertCurrent = () => {
-        checkScope();
-        if (runtime.generation !== epoch || (!submitOnly && runtime.paused) || getChatKey() !== job.chatKey) {
+        if (runtime.generation !== epoch || runtime.paused || getChatKey() !== job.chatKey) {
             throw Object.assign(new Error('Processing stopped.'), { code: RUNTIME_CANCELLED_CODE });
         }
     };
-    const health = runtime.health || await api.health();
+    const health = runtime.health || await withRuntimeConnection(() => api.health(), false,
+        { isCurrent: () => getChatKey() === job.chatKey });
     assertCurrent();
     updateRuntime({ health });
-    if (!health?.detachedJobs || getSettings().reviewBeforeCommit || (!submitOnly && chunks.length > MAX_DETACHED_BUILD_CHUNKS)) return null;
+    if (!health?.detachedJobs || getSettings().reviewBeforeCommit || chunks.length > MAX_DETACHED_BUILD_CHUNKS) return null;
+    const measure = remainingDetachedBytes;
     const plan = prepareDetachedHierarchyPlan();
-    if (remainingDetachedBytes(plan) < 0) return null;
+    if (measure(plan) < 0) return null;
     const hierarchy = await prepareDetachedPrefills(plan, getSettings().arcProfileId || getSettings().memoryProfileId);
     assertCurrent();
     if (!chunks.length && (!health.detachedChronicle || !hierarchy?.chronicle)) return null;
     const tasks = [];
-    let remaining = remainingDetachedBytes(hierarchy) - 1024;
+    let remaining = measure(hierarchy) - 1024;
     if (remaining < 0) return null;
-    let submittedMessages = 0;
     for (const chunk of chunks) {
-        if (submitOnly && tasks.length === 1000) break;
-        const task = prepareDetachedTask(chunk.messages, currentWorld, { remaining });
-        if (!task) {
-            if (submitOnly && tasks.length) break;
-            return null;
-        }
+        const task = prepareDetachedTask(chunk.messages, currentWorld, { remaining }, measure);
+        if (!task) return null;
         const prepared = await prepareDetachedPrefills({ ...task, inputTokens: chunk.tokens }, getSettings().memoryProfileId);
         assertCurrent();
-        remaining = remainingDetachedBytes(prepared, remaining - 1);
-        if (remaining < 0) {
-            if (submitOnly && tasks.length) break;
-            return null;
-        }
+        remaining = measure(prepared, remaining - 1);
+        if (remaining < 0) return null;
         tasks.push(prepared);
-        submittedMessages += chunk.messages.length;
     }
-    const partial = submitOnly && tasks.length < chunks.length;
-    validateSubmission();
     const submission = {
         requestId: randomUuid(),
         requestIdleTimeoutMs: Math.max(1, Number(getSettings().requestIdleTimeoutSeconds) || 600) * 1000,
         worldId: job.worldId,
         chatKey: job.chatKey,
         reason: job.reason,
-        allowStateUpdates: job.allowStateUpdates && !partial,
+        allowStateUpdates: job.allowStateUpdates,
         tasks,
         hierarchy,
     };
     const controller = new AbortController();
     const unsubscribe = onRuntimeChange(state => {
-        if (state.generation !== epoch || (!submitOnly && state.paused) || getChatKey() !== job.chatKey) {
+        if (state.generation !== epoch || state.paused || getChatKey() !== job.chatKey) {
             controller.abort(Object.assign(new Error('Processing stopped.'), { code: RUNTIME_CANCELLED_CODE }));
         }
     });
@@ -1172,7 +1009,7 @@ async function processDetachedRange(job, chunks, currentWorld, { submitOnly = fa
         // the existing job even if it finished before the acknowledgement.
         started = await retryConnection(() => api.startExtractionJob(submission), {
             signal: controller.signal,
-            onRetry: submitOnly ? undefined : (_error, delay) => updateRuntime({ status: 'reconnecting',
+            onRetry: (_error, delay) => updateRuntime({ status: 'reconnecting',
                 lastValidation: `Connection interrupted; reconnecting to the same memory submission in ${Math.ceil(delay / 1000)}s.` }),
         });
     } finally { unsubscribe(); }
@@ -1180,21 +1017,16 @@ async function processDetachedRange(job, chunks, currentWorld, { submitOnly = fa
     // prompts (including unused split variants) while polling it.
     tasks.length = 0;
     submission.hierarchy = null;
-    if (submitOnly) {
-        // Do not attach the server job to this tab's queue or Stop handler.
-        if (runtime.generation === epoch && getChatKey() === job.chatKey) void reconnectDetachedExtraction(job.worldId, job.chatKey);
-        return { ...started, submittedMessages, partial };
-    }
     updateRuntime({
         status: started.existing ? 'processing' : 'queued',
         lastValidation: started.existing
             ? 'Reconnected to the detached CM build already running in SillyTavern.'
             : 'Detached CM build accepted by SillyTavern; it will continue if this tab closes.',
     });
-    if (started.job.reason !== PINNED_BUILD_REASON) activeDetachedJobs.add(started.job.id);
+    if (!isPinnedBuild(started.job)) activeDetachedJobs.add(started.job.id);
     try {
         const completed = await waitForDetachedJob(started.job.id, job.worldId, epoch);
-        const world = (await api.getWorld(job.worldId)).world;
+        const { world } = await withRuntimeConnection(() => api.getWorld(job.worldId));
         if (runtime.generation !== epoch || runtime.paused) throw Object.assign(new Error('Processing stopped.'), { code: RUNTIME_CANCELLED_CODE });
         updateRuntime({
             world,
@@ -1217,50 +1049,112 @@ async function processDetachedRange(job, chunks, currentWorld, { submitOnly = fa
 }
 
 export async function startPinnedBuild(chatKey, worldId, epoch) {
+    const stopSequence = runtime.stopSequence;
     const checkScope = () => {
-        if (getChatKey() !== chatKey || getBoundWorldId() !== worldId || runtime.generation !== epoch
+        if (getChatKey() !== chatKey || getBoundWorldId() !== worldId || runtime.generation !== epoch || runtime.stopSequence !== stopSequence
             || !getSettings().enabled || getSettings().reviewBeforeCommit) {
             throw new Error('The chat or build settings changed before submission. No new work was started.');
         }
     };
-    checkScope();
-    if (runtime.processing || runtime.queue.length) throw new Error('Wait for this tab’s current memory operation to finish before starting a background build.');
-    const { jobs } = await api.listExtractionJobs({ worldId, chatKey });
-    checkScope();
-    const active = jobs.find(isRunningBuild);
-    if (active) return { job: active, existing: true };
-    const { world } = await api.getWorld(worldId);
+    planningPinnedBuilds.add(chatKey);
+    const controller = new AbortController();
+    const inspect = () => {
+        try { checkScope(); }
+        catch (error) { controller.abort(error); }
+    };
+    const unsubscribe = onRuntimeChange(inspect);
+    const send = operation => retryConnection(() => {
+        checkScope();
+        return operation();
+    }, { signal: controller.signal });
+    try {
+        for (let attempt = 0; ; attempt++) {
+            let active;
+            do {
+                // An Auto Build may already be preparing its server request.
+                ({ job: active } = await send(() => api.lockExtractionJob({ worldId, chatKey, inspectOnly: true })));
+                if (active || (!runtime.processing && !runtime.queue.length) || runtime.paused) break;
+                await waitForConnection(750, controller.signal);
+            } while (true);
+            try {
+                const result = await submitPinnedBuild(chatKey, worldId, checkScope, active, send);
+                if (result.job) {
+                    activeDetachedJobs.delete(result.job.id);
+                    if (runtime.generation === epoch && getChatKey() === chatKey) {
+                        void reconnectDetachedExtraction(worldId, chatKey);
+                    }
+                }
+                return result;
+            } catch (error) {
+                if (attempt >= 2 || error.status !== 409 || !/Another build started or is stopping|coverage changed during upload/u.test(error.message)) throw error;
+                await waitForConnection(750, controller.signal);
+            }
+        }
+    } finally {
+        unsubscribe();
+        planningPinnedBuilds.delete(chatKey);
+    }
+}
+
+async function submitPinnedBuild(chatKey, worldId, checkScope, active, send) {
+    const { world } = await send(() => api.getWorld(worldId));
     checkScope();
     const source = collectMemoryEligibleMessages(getContext().chat || []);
     if (getBranchRepairStatus(world, source).detected || digestStabilityRepairFrom(source, world.extractions, chatKey) !== null) {
         throw new Error('This chat has changed history. Run the regular Build to repair it before starting a background build.');
     }
     const settings = getSettings();
-    const size = resolveDigestGroupSize(settings.extractionBatchMessages);
+    const profileId = settings.memoryProfileId;
+    if (!profileId || (profileId !== DIRECT_PROFILE_ID && (() => {
+        const profile = ConnectionManagerRequestService.getProfile(profileId);
+        const backend = ConnectionManagerRequestService.validateProfile(profile);
+        return backend.selected !== 'openai' || !backend.source;
+    })())) {
+        throw new Error('Build Lock needs a Direct API or Chat Completion connection profile. Choose one under Continuity Memory → Extraction → Extraction model.');
+    }
+    const chat = getContext().chat || [];
     const coverage = getProcessingCoverage(world, source);
-    const messages = completeDigestMessages(coverage.extractableMessages, size)
-        .map(message => ({ ...message, fingerprint: fingerprintMessage(message) }));
-    if (!messages.length) return { empty: true };
-    const chunks = await chunkMessages(messages, resolveExtractionChunk(settings.extractionChunkTokens, getContext().maxContext), size);
+    // Queue the same stable messages that foreground Build can process. The
+    // server groups them and renders each prompt against the latest saved memory.
+    const pending = coverage.extractableMessages.filter(message => message.index <= coverage.latestCompleteExtractableIndex);
+    const plan = prepareDetachedHierarchyPlan();
+    if (!active && !pending.length && (!plan || !nextChroniclePromotion(world, plan.settings))) return { empty: true };
+    const messages = pending.map(({ index, name, text, isUser }, i) => {
+        const previous = pending[i - 1];
+        const attribution = !isUser && previous?.index !== index - 1
+            ? precedingUserAttributionContext(chat, [{ index }]) : null;
+        return { index, name, text, isUser, ...(attribution ? { attribution } : {}) };
+    });
+    const usesStructuredSchema = requestSupportsStructuredSchema(extractionJsonSchema, profileId, 'extraction', settings.thinkingMode, true);
+    const templates = messages.length ? detachedRequestBodies({
+        prompt: DETACHED_DIGEST_PROMPT,
+        fallbackPrompt: DETACHED_DIGEST_PROMPT,
+        systemPrompt: buildExtractionSystemPrompt(settings.extractionSystemPrompt, settings.jbEnabled, settings.jbPrompt),
+        usesStructuredSchema,
+        responseTokens: 32768,
+    }) : null;
+    if (messages.length && !templates) throw new Error('Could not prepare the extraction model for background Build.');
+    const [requests, hierarchy] = await Promise.all([
+        prepareDetachedPrefills(templates, profileId),
+        prepareDetachedPrefills(plan, settings.arcProfileId || profileId),
+    ]);
     checkScope();
-    if (runtime.processing || runtime.queue.length) throw new Error('Another memory operation started while preparing this build. Try again when it finishes.');
-    // Edits and new messages can arrive during token measurement or prefill.
-    // Never submit a snapshot whose planned source no longer matches the chat.
-    const expected = new Map(messages.map(message => [message.index, message.fingerprint]));
-    const assertSnapshot = () => {
-        checkScope();
-        if (runtime.processing || runtime.queue.length) throw new Error('Another memory operation started while preparing this build.');
-        const current = collectMemoryEligibleMessages(getContext().chat || []);
-        if (partitionDigestStabilityBuffer(current).extractable.filter(message =>
-            expected.get(message.index) === fingerprintMessage(message)).length !== expected.size) {
-            throw new Error('The chat changed while preparing this build. Start it again to use the updated messages.');
-        }
-    };
-    const result = await processDetachedRange({ worldId, chatKey, reason: PINNED_BUILD_REASON,
-        allowStateUpdates: messages.at(-1).index >= coverage.latestCompleteExtractableIndex }, chunks, world,
-        { submitOnly: true, checkScope, validateSubmission: assertSnapshot });
-    if (!result) throw new Error('This build could not fit a server request. Use the regular Build for this range.');
-    return result;
+    const expected = new Map(pending.map(message => [message.index, fingerprintMessage(message)]));
+    const current = partitionDigestStabilityBuffer(collectMemoryEligibleMessages(getContext().chat || [])).extractable;
+    if (current.filter(message => expected.get(message.index) === fingerprintMessage(message)).length !== expected.size) {
+        throw new Error('The chat changed while preparing this build. Start it again to use the updated messages.');
+    }
+    const requestId = randomUuid();
+    return send(() => api.startExtractionJob({
+        worldId, chatKey, requestId, reason: PINNED_BUILD_REASON, hierarchy,
+        requestIdleTimeoutMs: Math.max(1, Number(settings.requestIdleTimeoutSeconds) || 600) * 1000,
+        sourcePlan: {
+            messages, requests,
+            chunkTokens: resolveExtractionChunk(settings.extractionChunkTokens, getContext().maxContext),
+            groupSize: resolveDigestGroupSize(settings.extractionBatchMessages),
+            settings: { extractionTaskTemplate: settings.extractionTaskTemplate, extractionOutputTokens: settings.extractionOutputTokens, detail: settings.detail },
+        },
+    }));
 }
 
 let recheckSession = null;
@@ -2186,7 +2080,7 @@ async function processRange(job, epoch) {
         ? job.sourceMessages.filter(message => Number(message.index) >= job.from && Number(message.index) <= job.to)
         : collectMessages(job.from, job.to);
     if (!messages.length) throw new Error(`No messages found in range ${job.from}-${job.to}.`);
-    let currentWorld = runtime.world?.id === job.worldId ? runtime.world : (await api.getWorld(job.worldId)).world;
+    const currentWorld = runtime.world?.id === job.worldId ? runtime.world : (await withRuntimeConnection(() => api.getWorld(job.worldId))).world;
     const processed = new Map((currentWorld.sources?.[job.chatKey]?.processedMessages || []).map(item => [Number(item.index), item]));
     const fingerprinted = messages.map(message => ({ ...message, fingerprint: fingerprintMessage(message) }));
     const selected = Array.isArray(job.messageIndexes) ? new Set(job.messageIndexes.map(Number)) : null;
@@ -2209,7 +2103,7 @@ async function processRange(job, epoch) {
     const adaptive = await processAdaptiveExtractionChunks(chunks, {
         measureMessages: chunk => getTokenCountAsync(formatMessages(chunk)),
         onAttempt: ({ messages: chunk, tokens, current, total }) => {
-            if (runtime.paused || runtime.generation !== epoch) throw new Error('Processing stopped; pending results were discarded.');
+            if (runtime.paused || runtime.generation !== epoch) throw Object.assign(new Error('Processing stopped.'), { code: RUNTIME_CANCELLED_CODE });
             updateRuntime({
                 progress: { current, total, from: chunk[0].index, to: chunk.at(-1).index, inputTokens: tokens },
                 status: 'processing',
@@ -2217,8 +2111,9 @@ async function processRange(job, epoch) {
         },
         extract: async chunk => {
             let result = await extractChunk(chunk);
+            if (runtime.paused || runtime.generation !== epoch) throw Object.assign(new Error('Processing stopped.'), { code: RUNTIME_CANCELLED_CODE });
             result = await reviewExtractionBeforeSave(result, runtime.world, chunk, { from: chunk[0].index, to: chunk.at(-1).index, reason: job.reason }, () => extractChunk(chunk));
-            if (runtime.paused || runtime.generation !== epoch) throw new Error('Processing stopped; pending results were discarded.');
+            if (runtime.paused || runtime.generation !== epoch) throw Object.assign(new Error('Processing stopped.'), { code: RUNTIME_CANCELLED_CODE });
             return result;
         },
         onSplit: ({ original, parts, current, total }) => {
@@ -2247,12 +2142,13 @@ async function processRange(job, epoch) {
     try {
         while (await buildNextChronicle(job.worldId, epoch, { embed: false })) { /* drain recursive Chronicle */ }
     } catch (error) {
+        if (runtime.generation !== epoch || isRuntimeCancellation(error)) throw error;
         console.warn('[Continuity] Non-destructive hierarchy generation was deferred.', error);
         updateRuntime(chronicleDeferredStatus(error));
     }
     // Publish one portable snapshot after the batch rather than rewriting the
     // entire chat metadata after every successfully saved Digest chunk.
-    if (adaptive.completed && runtime.world?.id === job.worldId) {
+    if (runtime.generation === epoch && adaptive.completed && runtime.world?.id === job.worldId) {
         await embedWorldInChat(runtime.world);
     }
     return { chunks: adaptive.completed, adaptiveSplits: adaptive.splits, messages: unseen.length, skipped };
@@ -2263,24 +2159,28 @@ async function processQueue() {
     const job = runtime.queue.shift();
     if (!job) return;
     const epoch = runtime.generation;
+    const cancelled = { cancelled: true, messages: 0, chunks: 0 };
     updateRuntime({ processing: true, status: 'processing', lastStartedAt: new Date().toISOString(), lastError: '' });
     try {
         const result = await processRange(job, epoch);
+        if (runtime.generation !== epoch) { job.resolve(cancelled); return; }
         updateRuntime({ status: 'idle', lastCompletedAt: new Date().toISOString(), progress: null });
         job.resolve(result);
     } catch (error) {
-        const stopped = /Processing stopped/.test(error.message);
+        // A previous chat or source revision must not post errors into the
+        // current chat, even if the cancelled model request fails late.
+        if (runtime.generation !== epoch) { job.resolve(cancelled); return; }
         const rateLimited = isRateLimitError(error);
         const reviewCancelled = error?.code === 'EXTRACTION_REVIEW_CANCELLED';
-        const intentionalCancellation = runtime.paused && isRuntimeCancellation(error);
+        const intentionalCancellation = isRuntimeCancellation(error);
         updateRuntime({
             paused: runtime.paused || rateLimited,
-            status: reviewCancelled ? 'idle' : intentionalCancellation || runtime.paused || rateLimited ? 'paused' : 'error',
+            status: runtime.paused || rateLimited ? 'paused' : reviewCancelled || intentionalCancellation ? 'idle' : 'error',
             lastError: reviewCancelled || intentionalCancellation ? '' : error.message,
             progress: null,
-            lastValidation: reviewCancelled ? error.message : intentionalCancellation ? runtime.retryStatus || 'Processing paused safely.' : stopped ? 'Stopped' : rateLimited ? 'Paused after rate limit; no failed messages were marked processed.' : `Failed: ${error.message}`,
+            lastValidation: reviewCancelled ? error.message : intentionalCancellation ? 'Build stopped. Saved memory was kept.' : rateLimited ? 'Paused after rate limit; no failed messages were marked processed.' : `Failed: ${error.message}`,
         });
-        if (reviewCancelled || intentionalCancellation) job.resolve({ cancelled: true, messages: 0, chunks: 0 });
+        if (reviewCancelled || intentionalCancellation) job.resolve(cancelled);
         else job.reject(error);
     } finally {
         updateRuntime({ processing: false });
@@ -2597,6 +2497,7 @@ export async function maybeAutoExtract(force = false, sourceMessages = null, { r
     if (!settings.enabled || (!settings.autoExtract && !force) || runtime.paused) return null;
     const worldId = getBoundWorldId();
     const chatKey = getChatKey();
+    if (planningPinnedBuilds.has(chatKey) || watchedPinnedBuilds.size && [...watchedPinnedBuilds.values()].includes(runtime.generation)) return null;
     const context = getContext();
     const activeMessages = Array.isArray(sourceMessages) ? sourceMessages : null;
     if (!worldId || !chatKey || !(activeMessages?.length || context.chat?.length)) return null;

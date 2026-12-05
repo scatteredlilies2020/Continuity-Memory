@@ -9,7 +9,7 @@ import { discardLegacyStorySnapshots } from '../extension/story-source.js';
 import { syncChronicleBase } from '../extension/chronicle.js';
 import { assertChronicleChanges } from '../extension/chronicle-validation.js';
 import { mergeExtraction } from '../extension/memory-model.js';
-import { cancelDetachedJob, createDetachedJob, getDetachedJob, listDetachedJobs } from './detached-jobs.js';
+import { cancelDetachedJob, createDetachedJob, getDetachedJob, listDetachedJobs, lockDetachedJob, queueDetachedSource, stageDetachedPlan } from './detached-jobs.js';
 import { registerVectorRoutes } from './vector-store.js';
 import { registerModelDiscoveryRoute } from './model-discovery.js';
 import { registerNativeVectorRoutes } from './native-vector-store.js';
@@ -610,7 +610,7 @@ export async function init(router, {
             const files = (await fs.readdir(dirs.worlds)).filter(canonicalWorldFilename);
             const storageMigration = conversionStatus(dirs);
             void maintainStorageRetention(dirs);
-            res.json({ ok: true, plugin: PLUGIN, version: VERSION, schemaVersion: SCHEMA_VERSION, storageVersion: STORAGE_VERSION, detachedJobs: true, detachedChronicle: true, digestCommit: true, worlds: files.length, storage: dirs.root, storageMigration });
+            res.json({ ok: true, plugin: PLUGIN, version: VERSION, schemaVersion: SCHEMA_VERSION, storageVersion: STORAGE_VERSION, detachedJobs: true, detachedChronicle: true, detachedBuildLock: true, detachedFullBuildLock: true, detachedLazyBuildLock: true, digestCommit: true, worlds: files.length, storage: dirs.root, storageMigration });
         } catch (error) {
             sendError(res, error);
         }
@@ -816,12 +816,20 @@ export async function init(router, {
                     return normalizeWorld({ ...input, createdAt: current.createdAt, revision: current.revision }, id);
                 }),
             };
-            const { job, existing } = createDetachedJob(req, req.body, storage, {
+            const options = {
                 fetchImpl,
                 requestTimeoutMs: detachedRequestTimeoutMs,
                 retryDelayMs: detachedRetryDelayMs,
                 maxRetryDelayMs: detachedMaxRetryDelayMs,
-            });
+            };
+            const result = req.body?.sourcePlan !== undefined
+                ? queueDetachedSource(req, { ...req.body, worldId: assertWorldId(req.body.worldId) }, storage, options)
+                : req.body?.planPart !== undefined
+                    ? stageDetachedPlan(req, { ...req.body, worldId: assertWorldId(req.body.worldId) }, storage, options)
+                    : createDetachedJob(req, req.body, storage, options);
+            if (result.staged) return res.status(202).json({ ok: true, staged: true });
+            if (result.empty) return res.json({ ok: true, empty: true });
+            const { job, existing } = result;
             res.status(existing ? 200 : 202).json({ ok: true, existing, job: getDetachedJob(req, job.id) });
         } catch (error) {
             sendError(res, error);
@@ -831,6 +839,16 @@ export async function init(router, {
     router.get('/extraction-jobs', async (req, res) => {
         try {
             res.json({ ok: true, jobs: listDetachedJobs(req, { worldId: String(req.query.worldId || ''), chatKey: String(req.query.chatKey || '') }) });
+        } catch (error) {
+            sendError(res, error);
+        }
+    });
+
+    router.post('/extraction-jobs/lock', (req, res) => {
+        try {
+            const worldId = assertWorldId(req.body?.worldId);
+            const chatKey = String(req.body?.chatKey || '');
+            res.json({ ok: true, job: lockDetachedJob(req, { worldId, chatKey, inspectOnly: req.body?.inspectOnly === true }) });
         } catch (error) {
             sendError(res, error);
         }
@@ -848,7 +866,7 @@ export async function init(router, {
 
     router.delete('/extraction-jobs/:id', async (req, res) => {
         try {
-            const job = cancelDetachedJob(req, req.params.id);
+            const job = cancelDetachedJob(req, req.params.id, { unlessPinned: req.query.unlessPinned !== 'false' });
             if (!job) throw Object.assign(new Error('Detached job not found'), { status: 404 });
             res.json({ ok: true, job });
         } catch (error) {

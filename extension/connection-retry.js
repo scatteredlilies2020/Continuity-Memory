@@ -1,4 +1,4 @@
-import { isTransientApiError } from './errors.js';
+import { isTransientApiError } from './errors.js?network-retry=1';
 
 // A connection outage leaves the same operation pending. Validated results
 // belong outside this callback so retrying storage never buys another response.

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as errorHelpers from '../extension/errors.js';
 import { createHealthProblemTracker } from '../extension/health-status.js';
+import { retryConnection } from '../extension/connection-retry.js';
 
 const apiSource = readFileSync(new URL('../extension/api.js', import.meta.url), 'utf8');
 function backendHarness(outcomes) {
@@ -52,7 +53,7 @@ test('health checks report an outage and recovery after backend discovery was ca
 });
 
 const engine = readFileSync(new URL('../extension/engine.js', import.meta.url), 'utf8');
-const engineErrorImports = engine.match(/import\s*\{([^}]+)\}\s*from\s*['"]\.\/errors\.js['"]/)[1];
+const engineErrorImports = engine.match(/import\s*\{([^}]+)\}\s*from\s*['"]\.\/errors\.js(?:\?[^'"]*)?['"]/)[1];
 function pollingHarness(outcomes, wait = () => {}) {
     const ids = [], states = [];
     const scope = { runtime: { generation: 3, paused: false }, getChatKey: () => 'chat', getBoundWorldId: () => 'world',
@@ -111,6 +112,46 @@ test('a server job failure remains a failure rather than an endless connection r
     const h = pollingHarness([{ status: 'error', error: 'Invalid extraction' }]);
     await assert.rejects(h.scope.waitForDetachedJob('existing-job', 'world'), /Invalid extraction/);
     assert.equal(h.ids.length, 1);
+});
+
+test('browser retries finding a running build and reading its completed memory without restarting it', async () => {
+    const runtime = { generation: 3 };
+    const calls = [];
+    let probes = 0, reads = 0;
+    const scope = {
+        runtime, AbortController, RUNTIME_CANCELLED_CODE: 'cancelled',
+        isTransientApiError: errorHelpers.isTransientApiError,
+        onRuntimeChange: () => () => {},
+        retryConnection: (op, options) => retryConnection(op, { ...options, wait: async () => {}, maxAttempts: 2 }),
+        getChatKey: () => 'chat', getBoundWorldId: () => 'world',
+        updateRuntime: patch => Object.assign(runtime, patch),
+        watchedPinnedBuilds: new Map(), watchedDetachedJobs: new Set(), activeDetachedJobs: new Set(),
+        isPinnedBuild: job => job.pinned,
+        detachedChronicleStatus: () => ({}),
+        waitForDetachedJob: async id => { calls.push(id); return { status: 'complete' }; },
+        embedWorldInChat: async world => calls.push(world.id),
+        api: {
+            health: async () => ({ detachedJobs: true }),
+            listExtractionJobs: async () => {
+                if (++probes === 1) throw new TypeError('Load failed');
+                return { jobs: [{ id: 'existing-job', status: 'processing', pinned: true }] };
+            },
+            getWorld: async () => {
+                if (++reads === 1) throw new TypeError('Failed to fetch');
+                return { world: { id: 'world', revision: 2 } };
+            },
+        },
+    };
+    vm.createContext(scope);
+    for (const name of ['withRuntimeConnection', 'reconnectDetachedExtraction']) {
+        vm.runInContext(engine.match(new RegExp(`async function ${name}\\([^]*?^}`, 'm'))[0], scope);
+    }
+    await scope.reconnectDetachedExtraction('world', 'chat');
+    assert.equal(probes, 2);
+    assert.equal(reads, 2);
+    assert.deepEqual(calls, ['existing-job', 'world']);
+    assert.equal(runtime.world.revision, 2);
+    assert.equal(runtime.lastError, undefined);
 });
 
 const index = readFileSync(new URL('../extension/index.js', import.meta.url), 'utf8');
@@ -310,6 +351,49 @@ function backgroundStorageHarness(outcomes) {
     const timer = async () => { tick(); await scope.liveUiRecoveryPromise; };
     return { scope, state, world, resume, timer, calls, notices, history: () => history };
 }
+
+function manualBuildHarness(failure, onWait = () => {}) {
+    const runs = [], waits = [];
+    const runtime = { stopSequence: 0, paused: false };
+    const scope = vm.createContext({
+        ...errorHelpers, runtime, chatKey: 'first', getChatKey: () => scope.chatKey,
+        isRuntimeCancellation: error => error.code === 'CONTINUITY_RUNTIME_CANCELLED',
+        updateRuntime: patch => Object.assign(runtime, patch),
+        buildMemory: async (stopSequence, chatKey) => {
+            runs.push([stopSequence, chatKey]);
+            if (runs.length === 1) throw failure;
+            return { continued: 1 };
+        },
+        waitForBuildRestart: async delay => { waits.push(delay); onWait(scope); },
+    });
+    for (const name of ['buildFailureCanRetry', 'runMemoryBuildWithRestart']) {
+        vm.runInContext(ui.match(new RegExp(`(?:async )?function ${name}\\([^]*?^}`, 'm'))[0], scope);
+    }
+    return { scope, runs, waits };
+}
+
+test('manual Build retries a temporary failure on the original chat', async () => {
+    const h = manualBuildHarness(new TypeError('Load failed'));
+    assert.equal((await h.scope.runMemoryBuildWithRestart()).continued, 1);
+    assert.deepEqual(h.runs, [[0, 'first'], [0, 'first']]);
+    assert.deepEqual(h.waits, [2000]);
+});
+
+test('manual Build does not restart after Stop or a chat switch during backoff', async () => {
+    for (const interruption of [scope => scope.runtime.stopSequence++, scope => { scope.chatKey = 'other'; }]) {
+        const h = manualBuildHarness(new TypeError('Load failed'), interruption);
+        assert.equal((await h.scope.runMemoryBuildWithRestart()).cancelled, true);
+        assert.deepEqual(h.runs, [[0, 'first']]);
+    }
+});
+
+test('manual Build reports insufficient quota without retrying', async () => {
+    const failure = Object.assign(new Error('insufficient_quota'), { status: 429 });
+    const h = manualBuildHarness(failure);
+    await assert.rejects(h.scope.runMemoryBuildWithRestart(), failure);
+    assert.deepEqual(h.runs, [[0, 'first']]);
+    assert.deepEqual(h.waits, []);
+});
 
 test('the first background timeout is silent; the visible timer reloads just the bound world and resumes maintenance', async () => {
     const h = backgroundStorageHarness(['timeout']);

@@ -17,6 +17,13 @@ test('retries transient transport and server failures but not configuration erro
     assert.equal(isTransientApiError(new Error('Detached API request failed: Bad Gateway')), true);
     assert.equal(isTransientApiError(new Error('TypeError: fetch failed because ECONNRESET')), true);
     assert.equal(isTransientApiError(new Error('408 request timeout')), true);
+    for (const message of ['Load failed', 'NetworkError when attempting to fetch resource.', '529 Overloaded']) {
+        assert.equal(isTransientApiError(new Error(message)), true, message);
+    }
+    assert.equal(isTransientApiError(new Error('Connection failed', { cause: Object.assign(new Error('DNS'), { code: 'EAI_AGAIN' }) })), true);
+    const quota = Object.assign(new Error('insufficient_quota'), { status: 429 });
+    assert.equal(isRateLimitError(quota), false);
+    assert.equal(isTransientApiError(quota), false);
     assert.equal(isTransientApiError(new Error('401 Unauthorized')), false);
     assert.equal(isTransientApiError(Object.assign(new Error('401 Unauthorized'), { status: 500 })), false);
     assert.equal(isTransientApiError(new Error('400 invalid model')), false);

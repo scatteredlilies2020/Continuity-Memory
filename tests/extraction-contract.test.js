@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { planExtractionOutput } from '../extension/extraction-budget.js';
+import { buildDigestPrompts } from '../extension/digest-request.js';
 import test from 'node:test';
 import { assertCompleteExtractionRecords, extractionSchema, EXTRACTION_FIELD_GUIDE, EXTRACTION_COMPLETENESS_RULE, extractionCompletenessFeedback, normalizeDigestNarrative, digestNarrativeText, digestExtractionSchema, DIGEST_EXTRACTION_FIELD_GUIDE } from '../extension/extraction-contract.js';
 import { buildExtractionSystemPrompt } from '../extension/prompts.js';
@@ -171,20 +171,14 @@ test('Chronicle field definitions require real core text without priming blank r
 
 test('custom and default extraction prompts include first-response checks in both transports', async () => {
     const contract = await import('../extension/extraction-contract.js');
-    const prompts = await import('../extension/prompts.js');
-    const { readFileSync } = await import('node:fs');
-    const { runInNewContext } = await import('node:vm');
-    const engine = readFileSync(new URL('../extension/engine.js', import.meta.url), 'utf8');
     for (const native of [false, true]) for (const template of [undefined, 'Custom task: {{messages}}; keep chronicleEntry concise.']) {
-        const scope = { ...contract, ...prompts, planExtractionOutput, runtime: { world: {} },
-            getSettings: () => ({ extractionTaskTemplate: template }), getContext: () => ({ chat: [] }),
-            extractionJsonSchema: {}, requestSupportsStructuredSchema: () => native,
-            precedingUserAttributionContext: () => '', formatExtractionMessages: () => 'SOURCE',
-            extractionStateContext: () => 'CANONICAL', extractionTemporalContext: () => 'TIME',
-            JSON_SHAPE_EXAMPLE: contract.DIGEST_EXTRACTION_FIELD_GUIDE,
+        const world = {
+            facts: [{ ...fact, id: 'CANONICAL' }],
+            capsules: [{ chatKey: 'test', temporal: { anchorId: 'TIME' } }],
         };
-        const functions = ['renderStructuredTaskPrompt', 'prepareExtractionPrompts'].map(name => engine.match(new RegExp('function ' + name + '\\([^]*?^}', 'm'))[0]).join('\n');
-        const result = runInNewContext(functions + '\nprepareExtractionPrompts([], {});', scope);
+        const result = buildDigestPrompts([{ index: 0, name: 'Alice', text: 'Alice makes tea. SOURCE' }], world, {
+            settings: { extractionTaskTemplate: template }, chatKey: 'test', usesStructuredSchema: native,
+        });
         for (const prompt of [result.prompt, result.fallbackPrompt]) {
             assert.ok(prompt.includes(contract.EXTRACTION_OUTPUT_CHECK));
             assert.match(prompt, /entire JSON response, including the Digest narrative/);

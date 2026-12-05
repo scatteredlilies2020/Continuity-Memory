@@ -44,7 +44,8 @@ const pluginApi = {
     startExtractionJob: job => request('/extraction-jobs', { method: 'POST', body: JSON.stringify(job) }),
     getExtractionJob: id => request(`/extraction-jobs/${encodeURIComponent(id)}`),
     listExtractionJobs: ({ worldId = '', chatKey = '' } = {}) => request(`/extraction-jobs?worldId=${encodeURIComponent(worldId)}&chatKey=${encodeURIComponent(chatKey)}`),
-    cancelExtractionJob: id => request(`/extraction-jobs/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({}) }),
+    lockExtractionJob: scope => request('/extraction-jobs/lock', { method: 'POST', body: JSON.stringify(scope) }),
+    cancelExtractionJob: (id, { unlessPinned = false } = {}) => request(`/extraction-jobs/${encodeURIComponent(id)}?unlessPinned=${unlessPinned}`, { method: 'DELETE', body: JSON.stringify({}) }),
 };
 
 async function getBackend() {
@@ -141,5 +142,6 @@ export const api = {
     startExtractionJob: job => call('startExtractionJob', job),
     getExtractionJob: id => call('getExtractionJob', id),
     listExtractionJobs: filter => call('listExtractionJobs', filter),
-    cancelExtractionJob: id => call('cancelExtractionJob', id),
+    lockExtractionJob: scope => call('lockExtractionJob', scope),
+    cancelExtractionJob: (id, options) => call('cancelExtractionJob', id, options),
 };

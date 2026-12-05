@@ -76,7 +76,7 @@ test('manual memory Build restarts failures, defers embeddings and obeys Stop pr
     assert.doesNotMatch(source, /await (?:resume|rebuild)EmbeddingIndexing?\(runtime\.world\)/u);
     assert.match(source, /buildMemoryWithRestart\(\)/u);
     assert.match(source, /const hold = holdEmbeddingIndexingForMemoryBuild\(\);\s*stopRuntime\(\)/u);
-    assert.match(source, /state\.stopSequence !== stopSequence/u);
+    assert.match(source, /runtime\.stopSequence === stopSequence && getChatKey\(\) === chatKey/u);
     assert.match(source, /if \(runtime\.paused\) resumeRuntime\(\)/u);
     assert.match(source, /if \(activeMemoryBuild\) return activeMemoryBuild/u);
     assert.match(source, /if \(!buildFailureCanRetry\(error\)\)/u);
@@ -89,7 +89,7 @@ test('manual Build adopts queued automatic Digest and drains remaining complete 
     assert.match(engine, /return force \? queuedAutomaticJob\.promise : null/u);
     assert.match(engine, /promise,\s*\}\);\s*updateRuntime/u);
     assert.match(ui, /while \(true\)[\s\S]*const result = await maybeAutoExtract\(true\)/u);
-    assert.match(ui, /await waitForExistingMemoryWork\(stopSequence\)/u);
+    assert.match(ui, /await waitForExistingMemoryWork\(stopSequence, chatKey\)/u);
     assert.doesNotMatch(ui, /No pending Digest messages could be started/u);
 });
 

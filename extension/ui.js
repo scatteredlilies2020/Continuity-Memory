@@ -7,35 +7,35 @@ import { getTokenCountAsync, getTokenizerModel } from '/scripts/tokenizers.js';
 import { ConnectionManagerRequestService } from '/scripts/extensions/shared.js';
 import { SECRET_KEYS, secret_state, writeSecret } from '/scripts/secrets.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup } from '/scripts/popup.js';
-import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3';
+import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1';
 import { bindStorageConversionControls } from './storage-conversion-ui.js';
-import { buildNextChronicle, commitMemoryCorrection, continueQueue, eraseAllMemory, getLatestDigestUndoStatus, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maybeAutoExtract, repairDivergedBranch, repairTailRollback, restartHierarchyFromDigest, restartDigestFromScratch, reviewMemoryCorrection, testExtractor, undoLatestDigest } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=1';
+import { buildNextChronicle, commitMemoryCorrection, continueQueue, eraseAllMemory, getLatestDigestUndoStatus, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maybeAutoExtract, repairDivergedBranch, repairTailRollback, restartHierarchyFromDigest, restartDigestFromScratch, reviewMemoryCorrection, testExtractor, undoLatestDigest } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
 import { freshResetResiduals, worldCounts } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2';
 import { clearPortableSnapshot, embedWorldInChat, getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { buildMemoryPrompt } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1';
-import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=1';
+import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
 import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1';
 import { sanitizeChatExport } from './chat-sanitizer.js';
 import { MEMORY_VIEW_CATEGORIES, memoryViewerPage } from './memory-viewer.js?historical-recall=1';
 import { describeMemoryEdit } from './memory-edit.js?historical-recall=1';
 import { createMemoryEditForm } from './memory-edit-form.js';
-import { commitManualMemoryEdit } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=1';
+import { commitManualMemoryEdit } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
 import { formatCorrectionPreview } from './memory-correction.js?historical-recall=1';
 import { digestRepairInstruction } from './digest-repair.js';
 import { formatRecheckPreview } from './continuity-recheck.js';
-import { reviewContinuityAlignment, commitContinuityAlignment, undoContinuityAlignment } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=1';
+import { reviewContinuityAlignment, commitContinuityAlignment, undoContinuityAlignment } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
 import { resolveCorrectionResponseTokens } from './correction-policy.js?pending-recovery=1';
 import { normalizeExtractionOutputTokens } from './memory-response-policy.js?pending-recovery=1';
 import { createContinuationPackage, prepareContinuationWorld } from './continuation-handoff.js?historical-recall=1';
 import { approveExtractionReview, regenerateExtractionReview, revertExtractionReviewDraft, selectExtractionReviewCandidate, updateExtractionReviewDraft } from './extraction-review.js';
 import { alignWorldToChat, collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
 import { isWorldBoundToOtherConversation, rankSuperiorSyncedWorlds, resolveMissingWorldBinding } from './chat-ownership.js?v=0.15.0-testing.30&device-alias=1';
-import { invalidateRuntimeWork, isRuntimeCancellation, runtime, onRuntimeChange, resumeRuntime, stopRuntime, updateRuntime } from './runtime.js?v=0.15.0-testing.30';
+import { invalidateRuntimeWork, isRuntimeCancellation, runtime, onRuntimeChange, resumeRuntime, stopRuntime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { completeDigestMessageCount, latestCompleteDigestMessageIndex, resolveDigestGroupSize, validateDigestGroupSize } from './digest-policy.js';
 import { resolveInjectionBudget } from './injection-budget.js?pending-recovery=1';
 import { bindCurrentChat, getBoundWorldId, getChatKey, getSettings, markWorldDeleted, resetConfigurationSettings, resetPromptSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
 import { blockSyncedRecovery } from './synced-recovery-policy.js?belief-wording=4&pending-recovery=1&historical-recall=1';
-import { queryEmbeddingMemory, embeddingProviderDescription, holdEmbeddingIndexingForMemoryBuild, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=1';
+import { queryEmbeddingMemory, embeddingProviderDescription, holdEmbeddingIndexingForMemoryBuild, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
 import { embeddingModelChoices, resolveEmbeddingConnection } from './embedding-provider.js?embedding-discovery=3';
 import { fetchDirectModelIds, fetchEmbeddingModelIds } from './model-discovery.js?embedding-discovery=3';
 import { bindModelSelector, populateModelSelector, syncModelSelector } from './model-selector.js?model-selection=1';
@@ -49,7 +49,7 @@ import { buildNativeChatExportRequest, readNativeChatExportResponse } from './ch
 import { createRenderScheduler } from './render-scheduler.js';
 import { DIRECT_CUSTOM_CHOICE, DIRECT_OPENROUTER_CHOICE, DIRECT_PROFILE_ID, directProfileChoice, parseProfileChoice } from './direct-profile.js?v=0.15.0-testing.30';
 import { connectionProfileHasModel } from './profile-request-policy.js?v=0.15.0-testing.30';
-import { isTransientApiError } from './errors.js';
+import { isTransientApiError } from './errors.js?network-retry=1';
 import { clearHealthProblemHistory, continuityHealth, createHealthProblemTracker, dismissHealthProblems, notifyHealthProblem } from './health-status.js?storage-recovery=2&clear-problems=2&historical-recall=1&catchup-gate=3&chronicle-defer=3&digest-narrative=1&request-idle=1';
 
 let worlds = [];
@@ -2095,8 +2095,13 @@ async function continueFailedDigest() {
     }
 }
 
-async function waitForExistingMemoryWork(stopSequence) {
-    if (runtime.stopSequence !== stopSequence) throw new Error('Build stopped by the user. Saved progress was kept.');
+function manualBuildStopped() {
+    return new Error('Build stopped. Saved progress was kept.');
+}
+
+async function waitForExistingMemoryWork(stopSequence, chatKey = getChatKey()) {
+    const current = () => runtime.stopSequence === stopSequence && getChatKey() === chatKey;
+    if (!current()) throw manualBuildStopped();
     if (runtime.paused) resumeRuntime();
     continueQueue();
     if (!runtime.processing && !runtime.queue.length) return;
@@ -2104,9 +2109,9 @@ async function waitForExistingMemoryWork(stopSequence) {
     await new Promise((resolve, reject) => {
         let unsubscribe = () => {};
         const inspect = state => {
-            if (state.stopSequence !== stopSequence) {
+            if (!current()) {
                 unsubscribe();
-                reject(new Error('Build stopped by the user. Saved progress was kept.'));
+                reject(manualBuildStopped());
                 return;
             }
             if (state.paused) {
@@ -2169,39 +2174,39 @@ async function withMemoryBuildIndexHold(run) {
     return result;
 }
 
-async function buildMemory(stopSequence) {
+async function buildMemory(stopSequence, chatKey) {
     if (restorePendingExtractionReview()) return { cancelled: true, reviewPending: true };
-    await waitForExistingMemoryWork(stopSequence);
+    await waitForExistingMemoryWork(stopSequence, chatKey);
     await ensureCurrentChatMemory(true);
-    await waitForExistingMemoryWork(stopSequence);
+    await waitForExistingMemoryWork(stopSequence, chatKey);
     // A version upgrade makes every older Digest range divergent. Remove those
     // contributions before the first replacement chunk is prompted, so old
     // future ranges cannot leak into earlier rebuilt ranges or donate stale IDs.
     while (true) {
         const repair = await repairDivergedBranch();
         if (!repair.deferred) break;
-        await waitForExistingMemoryWork(stopSequence);
+        await waitForExistingMemoryWork(stopSequence, chatKey);
     }
+    if (runtime.stopSequence !== stopSequence || getChatKey() !== chatKey) throw manualBuildStopped();
     const digest = await continueFailedDigest();
-    if (digest.cancelled) return digest;
+    if (digest.cancelled || runtime.stopSequence !== stopSequence || getChatKey() !== chatKey) return { ...digest, cancelled: true };
     return finishHierarchy(digest, false);
 }
 
-function waitForBuildRestart(delay, stopSequence) {
+function waitForBuildRestart(delay, isCurrent) {
     return new Promise((resolve, reject) => {
         let unsubscribe = () => {};
         const timer = globalThis.setTimeout(() => {
             unsubscribe();
-            resolve();
+            if (isCurrent()) resolve();
+            else reject(manualBuildStopped());
         }, delay);
-        const inspect = state => {
-            if (state.stopSequence !== stopSequence) {
+        const inspect = () => {
+            if (!isCurrent()) {
                 globalThis.clearTimeout(timer);
                 unsubscribe();
-                reject(new Error('Build stopped by the user. Saved progress was kept.'));
-                return;
+                reject(manualBuildStopped());
             }
-            if (state.paused) resumeRuntime();
         };
         unsubscribe = onRuntimeChange(inspect);
         inspect(runtime);
@@ -2210,28 +2215,29 @@ function waitForBuildRestart(delay, stopSequence) {
 
 function buildFailureCanRetry(error) {
     return isTransientApiError(error)
-        || /wait for current processing|already running|processing lock|scheduler is busy|processing made no progress|source message changed|processing stopped|revision conflict|\b409\b/iu.test(String(error?.message || error || ''));
+        || /wait for current processing|already running|processing lock|scheduler is busy|processing made no progress|source message changed|revision conflict|\b409\b/iu.test(String(error?.message || error || ''));
 }
 
 async function runMemoryBuildWithRestart() {
     const stopSequence = runtime.stopSequence;
+    const chatKey = getChatKey();
+    const current = () => runtime.stopSequence === stopSequence && getChatKey() === chatKey;
     let failures = 0;
     const maxFailures = 5;
     if (runtime.paused) resumeRuntime();
     try {
         while (true) {
-            if (runtime.stopSequence !== stopSequence) {
-                throw new Error('Build stopped by the user. Saved progress was kept.');
-            }
+            if (!current()) return { cancelled: true };
             if (runtime.paused) resumeRuntime();
             try {
-                const result = await buildMemory(stopSequence);
+                const result = await buildMemory(stopSequence, chatKey);
+                if (!current()) return { cancelled: true };
                 if (result.cancelled || result.hierarchyDeferred) return result;
                 updateRuntime({ processing: false, status: 'idle', lastError: '' });
                 return result;
             } catch (error) {
+                if (!current() || isRuntimeCancellation(error)) return { cancelled: true };
                 updateRuntime({ processing: false });
-                if (runtime.stopSequence !== stopSequence) throw error;
                 if (!buildFailureCanRetry(error)) {
                     updateRuntime({ status: 'error', lastError: error.message, retryStatus: `Build stopped safely: ${error.message}` });
                     throw error;
@@ -2245,12 +2251,13 @@ async function runMemoryBuildWithRestart() {
                 const delay = Math.min(20000, 2000 * (2 ** Math.min(4, failures - 1)));
                 const message = `Build activity failed (${error.message}). Restarting in ${Math.round(delay / 1000)}s (attempt ${failures + 1})…`;
                 updateRuntime({ processing: true, status: 'building', lastError: '', retryStatus: message });
-                await waitForBuildRestart(delay, stopSequence);
-                updateRuntime({ processing: false });
+                try { await waitForBuildRestart(delay, current); }
+                catch (error) { if (!current()) return { cancelled: true }; throw error; }
+                finally { if (current()) updateRuntime({ processing: false }); }
             }
         }
     } finally {
-        if (runtime.stopSequence !== stopSequence || runtime.status === 'building') {
+        if (current() && runtime.status === 'building') {
             updateRuntime({ processing: false });
         }
     }

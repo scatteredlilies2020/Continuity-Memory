@@ -4,10 +4,14 @@ export function isRunningBuild(job) {
     return job?.status === 'queued' || job?.status === 'processing';
 }
 
+export function isPinnedBuild(job) {
+    return job?.pinned === true || job?.reason === PINNED_BUILD_REASON;
+}
+
 export function backgroundBuildRows(jobs = []) {
     const latest = new Map();
     for (const job of jobs) {
-        if (job.reason !== PINNED_BUILD_REASON) continue;
+        if (!isPinnedBuild(job)) continue;
         const key = JSON.stringify([job.worldId, job.chatKey]);
         const previous = latest.get(key);
         if (!previous || (isRunningBuild(job) !== isRunningBuild(previous)
@@ -27,10 +31,9 @@ export function buildProgressLabel(job) {
     if (job.status === 'queued') return 'Queued';
     if (job.status === 'processing') {
         if (job.phase === 'chronicle') return `Promoting Chronicles · ${job.chronicle || 0} saved`;
-        const done = Math.max(0, Math.min(Number(job.total) || 0, (Number(job.current) || 1) - 1));
-        return `${job.connection?.phase === 'retrying' ? 'Retrying' : 'Building Digest'} · ${done}/${job.total} sections finished · ${job.messages || 0} messages saved`;
+        return `${job.connection?.phase === 'retrying' ? 'Retrying' : 'Building Digest'} · ${job.messages || 0} messages saved`;
     }
-    const status = job.status === 'complete' ? (job.hierarchyError ? 'Digest complete · Chronicle pending' : 'Batch complete')
+    const status = job.status === 'complete' ? (job.hierarchyError ? 'Digest complete · Chronicle pending' : 'Build complete')
         : job.status === 'cancelled' ? 'Stopped' : 'Build failed';
     return `${status} · ${job.messages || 0} messages saved`;
 }
@@ -43,20 +46,17 @@ export function mountPinnedBuilds({ host, api, getChatKey, getSettings, start })
         if (className) node.className = className;
         return node;
     };
-    const details = element('details', '', 'continuity-pinned-builds');
-    const summary = element('summary', 'CM Builds');
-    summary.title = 'Continuity Memory background builds across chats';
-    const panel = element('div', '', 'continuity-pinned-panel');
-    const button = element('button', 'Build this chat in background', 'menu_button');
+    const button = element('button', 'Lock this chat', 'menu_button');
     button.type = 'button';
+    button.setAttribute('aria-label', 'Build Lock for this chat');
     const current = element('small');
     const notice = element('div');
     notice.setAttribute('role', 'status');
+    const details = element('details');
+    const summary = element('summary', 'Locked builds');
     const list = element('div');
-    const empty = element('small', 'No background builds started.');
-    panel.append(button, current, notice, empty, list);
-    details.append(summary, panel);
-    host.append(details);
+    details.append(summary, list);
+    host.append(button, current, notice, details);
 
     let jobs = [];
     let supported;
@@ -67,21 +67,43 @@ export function mountPinnedBuilds({ host, api, getChatKey, getSettings, start })
     let statusError = '';
     const stopping = new Set();
     const tell = text => { notice.textContent = text; };
+    async function stopBuild(job) {
+        if (stopping.has(job.id)) return;
+        stopping.add(job.id);
+        render();
+        try {
+            const result = await api.cancelExtractionJob(job.id);
+            if (result.job) {
+                localUpdate++;
+                jobs = jobs.map(item => item.id === job.id ? result.job : item);
+            }
+            tell(`Stopping the locked build for ${buildChatLabel(job.chatKey)}. Saved memory is kept.`);
+        } catch (error) { tell(error.message); }
+        finally { stopping.delete(job.id); render(); void refresh(); }
+    }
     function render() {
         const chatKey = getChatKey();
         const settings = getSettings();
-        const rows = backgroundBuildRows(jobs);
+        const rows = backgroundBuildRows(jobs).filter(job => job.chatKey !== chatKey || !isRunningBuild(job));
         const count = rows.filter(isRunningBuild).length;
-        summary.textContent = count ? `CM Builds (${count})` : 'CM Builds';
-        current.textContent = !chatKey ? 'Open a chat first.' : !settings.enabled ? 'Enable Continuity Memory first.'
+        details.hidden = !rows.length;
+        summary.textContent = count ? `Other locked builds (${count} running)` : 'Recent locked builds';
+        const activeHere = jobs.find(job => job.chatKey === chatKey && isRunningBuild(job));
+        const locked = isPinnedBuild(activeHere);
+        const busy = locked && stopping.has(activeHere.id);
+        const state = locked ? `Locked to this chat · ${buildProgressLabel(activeHere)}. You can switch chats.`
+            : !chatKey ? 'Open a chat first.' : !settings.enabled ? 'Enable Continuity Memory first.'
             : supported === false ? 'The Continuity Memory server plugin is required.'
                 : settings.reviewBeforeCommit ? 'Turn off review-before-saving to use server builds.'
-                    : `Current chat: ${buildChatLabel(chatKey)}`;
-        const activeHere = jobs.some(job => job.chatKey === chatKey && isRunningBuild(job));
-        button.disabled = preparing || !chatKey || !settings.enabled || settings.reviewBeforeCommit || supported !== true || activeHere;
-        button.textContent = preparing ? 'Preparing this chat…' : activeHere ? 'Build already running for this chat' : 'Build this chat in background';
-        empty.textContent = statusError || 'No background builds started.';
-        empty.hidden = !statusError && Boolean(rows.length);
+                    : supported !== true ? (statusError || 'Checking server…')
+                        : activeHere ? `Build in progress · ${buildProgressLabel(activeHere)}. Lock it to keep this build.`
+                            : 'Builds the full eligible backlog for this chat while you visit other chats.';
+        current.textContent = state;
+        button.disabled = Boolean(locked ? busy : preparing || !chatKey || !settings.enabled
+            || settings.reviewBeforeCommit || supported !== true);
+        button.setAttribute('aria-pressed', String(locked));
+        button.textContent = locked ? (busy ? 'Removing lock…' : 'Remove build lock')
+            : preparing ? 'Locking build…' : activeHere ? 'Lock running build' : 'Lock this chat';
         const nextSignature = JSON.stringify(rows.map(job => [job.id, buildProgressLabel(job), job.error, job.hierarchyError, stopping.has(job.id)]));
         if (signature === nextSignature) return;
         signature = nextSignature;
@@ -92,23 +114,11 @@ export function mountPinnedBuilds({ host, api, getChatKey, getSettings, start })
             row.append(title, progress);
             if (job.error || job.hierarchyError) row.append(element('small', job.error || job.hierarchyError));
             if (isRunningBuild(job)) {
-                const stop = element('button', stopping.has(job.id) ? 'Stopping…' : 'Stop', 'menu_button');
+                const stop = element('button', stopping.has(job.id) ? 'Removing lock…' : 'Remove lock', 'menu_button');
                 stop.type = 'button';
                 stop.disabled = stopping.has(job.id);
-                stop.setAttribute('aria-label', `Stop background build for ${title.textContent}`);
-                stop.onclick = async () => {
-                    stopping.add(job.id);
-                    render();
-                    try {
-                        const result = await api.cancelExtractionJob(job.id);
-                        if (result.job) {
-                            localUpdate++;
-                            jobs = jobs.map(item => item.id === job.id ? result.job : item);
-                        }
-                        tell(`Stop requested for ${title.textContent}. Saved memory is kept.`);
-                    } catch (error) { tell(error.message); }
-                    finally { stopping.delete(job.id); render(); void refresh(); }
-                };
+                stop.setAttribute('aria-label', `Remove build lock for ${title.textContent}`);
+                stop.onclick = () => stopBuild(job);
                 row.append(stop);
             }
             return row;
@@ -137,19 +147,22 @@ export function mountPinnedBuilds({ host, api, getChatKey, getSettings, start })
 
     button.onclick = async () => {
         const chatKey = getChatKey();
+        const locked = jobs.find(job => job.chatKey === chatKey && isPinnedBuild(job) && isRunningBuild(job));
+        if (locked) return stopBuild(locked);
         if (preparing || !chatKey || button.disabled) return;
         preparing = true;
-        tell('Preparing the saved message range. Wait for the server to accept before switching chats.');
+        tell('Starting background build…');
         render();
         try {
             const result = await start(chatKey);
-            if (result.empty) tell('No complete stable Digest batch is waiting in this chat.');
+            if (result.empty) tell('This chat is caught up. No eligible Digest or Chronicle work is waiting.');
             else {
                 localUpdate++;
                 jobs = [result.job, ...jobs.filter(job => job.id !== result.job.id)];
-                tell(result.existing ? 'This chat already has a server build.'
-                    : result.partial ? `Server accepted ${result.submittedMessages} messages. You can switch chats. Return after this batch to start the next.`
-                        : 'Server accepted the build. You can switch chats; follow it here.');
+                tell(!isRunningBuild(result.job) ? 'The build has already finished. No build is locked.'
+                    : !isPinnedBuild(result.job) ? 'The previous build is stopping. Try locking again once it stops.'
+                    : result.existing ? 'Running build locked without restarting. The remaining backlog is queued; you can switch chats.'
+                        : 'Build locked. You can switch chats; the build will continue until it’s caught up.');
             }
         } catch (error) { tell(error.message); }
         finally { preparing = false; render(); void refresh(); }
@@ -158,5 +171,5 @@ export function mountPinnedBuilds({ host, api, getChatKey, getSettings, start })
     document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
     setInterval(() => { if (details.open || jobs.some(isRunningBuild) || getSettings().enabled) void refresh(); }, 3500);
     void refresh();
-    return { render };
+    return { refresh, render };
 }

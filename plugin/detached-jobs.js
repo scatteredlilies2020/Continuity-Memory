@@ -2,6 +2,7 @@ import { assertCompleteChronicleEntry, assertCompleteExtractionRecords, extracti
 import { appendMemoryFeedback, requestPrefill, decodeMemoryResponse, memoryWireRequest } from '../extension/preset-prefill.js';
 import { parseJsonResponse } from '../extension/json-response.js';
 import crypto from 'node:crypto';
+import { gzipSync, gunzipSync } from 'node:zlib';
 
 import { isRateLimitError, isTransientApiError } from '../extension/errors.js';
 import { EXTRACTION_OUTPUT_RECOVERY_GUIDE, isAdaptiveExtractionSplitError, isExplicitExtractionOutputLimitError } from '../extension/extraction-recovery.js';
@@ -24,9 +25,15 @@ import { outputTokenPayload } from '../extension/model-compatibility.js';
 import { retryConnection } from '../extension/connection-retry.js';
 import { EXTRACTION_VERSION } from '../extension/coverage.js';
 import { requestModel } from './model-response.js';
+import { buildDigestPrompts, DETACHED_DIGEST_PROMPT, splitDetachedMessages } from '../extension/digest-request.js';
+import { resolveDigestGroupSize } from '../extension/digest-policy.js';
 
 const jobs = new Map();
 const activeByWorld = new Map();
+const pendingPlans = new Map();
+const PLAN_TTL = 30 * 60_000;
+const MAX_PLAN_BYTES = 256 * 1024 * 1024; // compressed, not the size of the submitted prompts
+const MAX_PINNED_SOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_FINISHED_JOBS = 40;
 const DEFAULT_REQUEST_TIMEOUT_MS = 600000;
 const DEFAULT_RETRY_DELAY_MS = 2000;
@@ -53,6 +60,7 @@ function publicJob(job) {
         chatKey: job.chatKey,
         status: job.status,
         reason: job.reason,
+        pinned: job.pinned,
         createdAt: job.createdAt,
         startedAt: job.startedAt || null,
         completedAt: job.completedAt || null,
@@ -72,6 +80,7 @@ function publicJob(job) {
         hierarchyError: job.hierarchyError || '',
         hierarchyErrorCode: job.hierarchyErrorCode || '',
         pendingTasks: job.tasks.length,
+        pendingSourceMessages: job.sourcePlan ? job.sourcePlan.messages.length - job.sourcePlan.cursor : 0,
     };
 }
 
@@ -160,12 +169,13 @@ function hierarchyPrompt(layer, records, withSchema) {
     }, [usesFormatPlaceholder ? 'format' : 'schema', layer.valueKey]);
 }
 
-function requestFromTemplate(template, placeholder, prompt) {
+function requestFromTemplate(template, placeholder, prompt, role = null) {
     if (!template) return null;
     const request = structuredClone(template);
     request.messages = (request.messages || []).map(message => ({
         ...message,
-        content: typeof message.content === 'string' ? message.content.replace(placeholder, prompt) : message.content,
+        content: (!role || message.role === role) && typeof message.content === 'string'
+            ? message.content.replace(placeholder, () => prompt) : message.content,
     }));
     return request;
 }
@@ -331,7 +341,7 @@ async function runHierarchy(job) {
         job.phase = 'chronicle';
         const recoveredGroupSizes = new Map();
         let truncations = 0;
-        while (!job.cancelled) {
+        while (!job.cancelled && !hasPendingDigest(job)) {
             const pending = await retryChroniclePromotion(async (previousError, corrections) => {
                 truncations = isChronicleTruncationError(previousError) ? truncations + 1 : 0;
                 const world = await job.loadWorld();
@@ -486,7 +496,7 @@ async function extractTask(job, task, world) {
     const mandatoryRequest = task.storySoFarPlaceholder ? requestFromTemplate(task.mandatoryRequest, task.storySoFarPlaceholder, priorStory) : task.mandatoryRequest;
     const mandatoryFallbackRequest = task.storySoFarPlaceholder ? requestFromTemplate(task.mandatoryFallbackRequest, task.storySoFarPlaceholder, priorStory) : task.mandatoryFallbackRequest;
     const uncontrolledRequest = task.storySoFarPlaceholder ? requestFromTemplate(task.uncontrolledRequest, task.storySoFarPlaceholder, priorStory) : task.uncontrolledRequest;
-    const send = body => backendRequest(job, body, { canSplit: Array.isArray(task.parts) && task.parts.length === 2 });
+    const send = body => backendRequest(job, body, { canSplit: task.sourcePlan ? task.messages.length > 1 : task.parts?.length === 2 });
     let lastError;
     let outputRecovery = false;
     let maxAttempts = 2;
@@ -573,17 +583,105 @@ async function extractTask(job, task, world) {
     throw new Error(`Structured extraction failed twice: ${lastError?.message || 'unknown error'}`, { cause: lastError });
 }
 
+function processedMessages(world, chatKey) {
+    return new Map((world.sources?.[chatKey]?.processedMessages || []).map(item => [Number(item.index), item]));
+}
+
+function messageIsSaved(processed, message) {
+    const saved = processed.get(Number(message.index));
+    return saved?.version === EXTRACTION_VERSION && saved.fingerprint === fingerprintMessage(message);
+}
+
 function taskIsSaved(world, chatKey, messages) {
-    const processed = new Map((world.sources?.[chatKey]?.processedMessages || []).map(item => [Number(item.index), item]));
-    return messages.length > 0 && messages.every(message => {
-        const saved = processed.get(Number(message.index));
-        return saved?.version === EXTRACTION_VERSION && saved.fingerprint === fingerprintMessage(message);
+    const processed = processedMessages(world, chatKey);
+    return messages.length > 0 && messages.every(message => messageIsSaved(processed, message));
+}
+
+function hasPendingDigest(job) {
+    return job.tasks.length > 0 || Boolean(job.sourcePlan && job.sourcePlan.cursor < job.sourcePlan.messages.length);
+}
+
+function sourceTokens(message) {
+    // Chunk approximately; if the configured model has a tighter limit, use
+    // the same adaptive split/retry behavior as regular detached extraction.
+    return Math.ceil(Buffer.byteLength(formatExtractionMessages([message]), 'utf8') / 3);
+}
+
+function sourceTask(sourcePlan, messages, inputTokens = messages.reduce((sum, message) => sum + sourceTokens(message), 0)) {
+    return { sourcePlan, messages, inputTokens, digestNarrative: true };
+}
+
+function nextSourceTask(job) {
+    const plan = job.sourcePlan;
+    const messages = [];
+    let tokens = 0;
+    while (plan.cursor < plan.messages.length && messages.length < plan.groupSize) {
+        const message = plan.messages[plan.cursor];
+        const size = sourceTokens(message);
+        if (messages.length && (message.index !== messages.at(-1).index + 1 || tokens + size > plan.chunkTokens)) break;
+        messages.push(message);
+        tokens += size;
+        plan.cursor++;
+    }
+    job.total++;
+    return sourceTask(plan, messages, tokens);
+}
+
+function fillSourceRequests(job, task, world) {
+    const { settings, requests } = task.sourcePlan;
+    const nativeSchema = template => Boolean(template?.json_schema && !template.continuity_prefill?.structured);
+    const { prompt, fallbackPrompt, responseTokens } = buildDigestPrompts(task.messages, world, {
+        settings, chatKey: job.chatKey, attributionContext: task.messages[0].attribution,
+        usesStructuredSchema: TASK_REQUEST_FIELDS.some(field => nativeSchema(requests[field])),
     });
+    for (const field of TASK_REQUEST_FIELDS) {
+        const template = requests[field];
+        const request = requestFromTemplate(template, DETACHED_DIGEST_PROMPT, nativeSchema(template) ? prompt : fallbackPrompt, 'user');
+        if (request) {
+            if (request.max_completion_tokens != null) request.max_completion_tokens = responseTokens;
+            if (request.max_tokens != null) request.max_tokens = responseTokens;
+            if (request.maxOutputTokens != null) {
+                const thinking = request.providerOptions?.anthropic?.thinking;
+                request.maxOutputTokens = Math.max(1, responseTokens - (thinking?.type === 'enabled' ? Number(thinking.budgetTokens) || 0 : 0));
+            }
+            for (const options of Object.values(request.providerOptions || {})) {
+                if (options?.max_completion_tokens != null) options.max_completion_tokens = responseTokens;
+            }
+        }
+        task[field] = request;
+    }
+}
+
+function unsavedRuns(processed, messages) {
+    const runs = [];
+    let run = [];
+    for (const message of messages) {
+        const saved = processed.get(message.index);
+        if (saved && saved.fingerprint !== fingerprintMessage(message)) {
+            throw new Error('This chat’s saved sources changed during the background build. Run regular Build to repair its history.');
+        }
+        if (messageIsSaved(processed, message)) {
+            if (run.length) runs.push(run);
+            run = [];
+        } else {
+            run.push(message);
+        }
+    }
+    if (run.length) runs.push(run);
+    return runs;
 }
 
 async function runTask(job, task) {
     if (job.cancelled) throw new Error('Detached processing was cancelled.');
     const world = await job.loadWorld();
+    if (task.sourcePlan) {
+        const runs = unsavedRuns(processedMessages(world, job.chatKey), task.messages);
+        if (runs.length && runs[0].length !== task.messages.length) {
+            job.total += runs.length - 1;
+            for (const messages of runs) await runTask(job, sourceTask(task.sourcePlan, messages));
+            return;
+        }
+    }
     if (taskIsSaved(world, job.chatKey, task.messages)) {
         job.validation = 'Reused saved Digest; these messages are already processed.';
         return;
@@ -593,13 +691,14 @@ async function runTask(job, task) {
     job.to = task.messages.at(-1)?.index ?? null;
     job.inputTokens = Math.max(0, Number(task.inputTokens) || 0) || null;
     try {
+        if (task.sourcePlan) fillSourceRequests(job, task, world);
         const result = await extractTask(job, task, world);
         if (job.cancelled) throw new Error('Detached processing was cancelled.');
         const meta = {
             chatKey: job.chatKey,
             from: job.from,
             to: job.to,
-            allowStateUpdates: job.allowStateUpdates,
+            allowStateUpdates: task.allowStateUpdates ?? job.allowStateUpdates,
             messageFingerprints: task.messages.map(message => ({ index: message.index, fingerprint: fingerprintMessage(message) })),
         };
         await retryDetached(job, async () => {
@@ -612,9 +711,9 @@ async function runTask(job, task) {
         job.messages += task.messages.length;
         return;
     } catch (error) {
-        if (job.cancelled || (!isAdaptiveExtractionSplitError(error) && error.code !== INTERRUPTED_BATCH_SPLIT_CODE)
-            || !Array.isArray(task.parts) || task.parts.length !== 2) throw error;
-        const parts = task.parts;
+        if (job.cancelled || (!isAdaptiveExtractionSplitError(error) && error.code !== INTERRUPTED_BATCH_SPLIT_CODE)) throw error;
+        const parts = task.sourcePlan ? splitDetachedMessages(task.messages)?.map(messages => sourceTask(task.sourcePlan, messages)) : task.parts;
+        if (parts?.length !== 2) throw error;
         task.parts = null;
         for (const field of TASK_REQUEST_FIELDS) task[field] = null;
         job.splits++;
@@ -624,6 +723,7 @@ async function runTask(job, task) {
         }
         for (const part of parts) {
             try {
+                if (task.allowStateUpdates !== undefined) part.allowStateUpdates = task.allowStateUpdates;
                 await runTask(job, part);
             } finally {
                 releaseDetachedTaskPayload(part);
@@ -640,25 +740,32 @@ function trimFinishedJobs() {
 }
 
 async function run(job) {
+    if (job.cancelled) return;
     job.status = 'processing';
     job.startedAt = new Date().toISOString();
     try {
-        while (job.tasks.length) {
-            const task = job.tasks.shift();
-            try {
-                await runTask(job, task);
-            } finally {
-                releaseDetachedTaskPayload(task);
+        do {
+            job.phase = 'digest';
+            while (hasPendingDigest(job) && !job.cancelled) {
+                const queued = job.tasks.shift() || nextSourceTask(job);
+                const task = queued.packed ? JSON.parse(gunzipSync(queued.packed).toString('utf8')) : queued;
+                if (queued.allowStateUpdates !== undefined) task.allowStateUpdates = queued.allowStateUpdates;
+                try {
+                    await runTask(job, task);
+                } finally {
+                    releaseDetachedTaskPayload(task);
+                }
             }
-        }
-        try {
-            await runHierarchy(job);
-        } catch (error) {
-            if (job.cancelled) throw error;
-            job.hierarchyError = error.message || String(error);
-            job.hierarchyErrorCode = error.code || '';
-            console.warn('[continuity-memory] detached hierarchy was deferred; saved Digest remains intact:', error);
-        }
+            try {
+                await runHierarchy(job);
+            } catch (error) {
+                if (job.cancelled) throw error;
+                job.hierarchyError = error.message || String(error);
+                job.hierarchyErrorCode = error.code || '';
+                console.warn('[continuity-memory] detached hierarchy was deferred; saved Digest remains intact:', error);
+            }
+        } while (hasPendingDigest(job) && !job.cancelled);
+        if (job.cancelled) throw new Error('Detached processing was cancelled.');
         job.phase = 'complete';
         job.validation = job.hierarchyError
             ? (job.reason === 'chronicle' ? `Chronicle promotion deferred: ${job.hierarchyError}` : `Digest saved; Chronicle promotion deferred: ${job.hierarchyError}`)
@@ -675,6 +782,8 @@ async function run(job) {
         job.backendHeaders = null;
         job.hierarchy = null;
         job.tasks = [];
+        job.sourcePlan = null;
+        job.sourceFingerprints.clear();
         trimFinishedJobs();
     }
 }
@@ -692,38 +801,250 @@ function backendContext(req) {
     };
 }
 
+function activeDetachedJob(activeKey) {
+    const job = jobs.get(activeByWorld.get(activeKey));
+    return job && !job.cancelled && (job.status === 'queued' || job.status === 'processing') ? job : null;
+}
+
+export function lockDetachedJob(req, { worldId, chatKey, inspectOnly = false }) {
+    if (!worldId || !chatKey) return null;
+    const job = activeDetachedJob(`${req.user.directories.root}|${worldId}|${chatKey}`);
+    if (!job) return null;
+    if (!inspectOnly) job.pinned = true;
+    return { ...publicJob(job), ...(inspectOnly ? { sourceIndexes: [...job.sourceFingerprints.keys()] } : {}) };
+}
+
+function rejectPlan(message, status = 409) {
+    throw Object.assign(new Error(message), { status });
+}
+
+function taskIndexes(tasks) {
+    return tasks.flatMap(task => task.indexes || task.messages.map(message => Number(message.index)));
+}
+
+function taskFingerprints(tasks) {
+    return new Map(tasks.flatMap(task => task.fingerprints || task.messages.map(message => [Number(message.index), fingerprintMessage(message)])));
+}
+
+// Stage all sections before changing an active job or starting a model request.
+// Retried uploads reuse the plan ID and part number; only finalization can run it.
+export function stageDetachedPlan(req, payload, storage, options) {
+    const { worldId, chatKey, requestId, expectedJobId = null, planPart, planFinal } = payload;
+    if (typeof requestId !== 'string' || !/^[\w-]{1,80}$/u.test(requestId) || typeof chatKey !== 'string' || !chatKey
+        || !Number.isSafeInteger(planPart) || planPart < 0) rejectPlan('Invalid Build Lock plan.', 400);
+    const owner = req.user.directories.root;
+    const activeKey = `${owner}|${worldId}|${chatKey}`;
+    const key = JSON.stringify([owner, worldId, chatKey]);
+    const accepted = [...jobs.values()].find(job => job.activeKey === activeKey && job.planRequestId === requestId);
+    if (accepted) return { job: accepted, existing: Boolean(accepted.adoptedPlan) };
+    let plan = pendingPlans.get(key);
+    if (!plan || plan.requestId !== requestId) {
+        if (planPart !== 0 || planFinal) rejectPlan('Build Lock upload expired. No partial plan was started.');
+        if (!plan && [...pendingPlans.values()].filter(item => item.owner === owner).length >= 2) {
+            rejectPlan('Too many Build Lock plans are being uploaded. Finish the other uploads first.', 400);
+        }
+        if (plan) clearTimeout(plan.timer);
+        plan = { owner, requestId, expectedJobId, nextPart: 0, bytes: 0, tasks: [], through: -1 };
+        plan.timer = setTimeout(() => pendingPlans.delete(key), PLAN_TTL).unref();
+        pendingPlans.set(key, plan);
+    }
+    if (plan.expectedJobId !== expectedJobId || planPart > plan.nextPart) rejectPlan('Build Lock plan arrived out of order.', 400);
+    if (!planFinal) {
+        if (planPart < plan.nextPart) return { staged: true };
+        const { tasks, hierarchy } = payload;
+        if (!Array.isArray(tasks) || tasks.length > 1000 || tasks.some(task => !Array.isArray(task?.messages)
+            || !task.messages.length || task.messages.length > 64 || !task.request || typeof task.request !== 'object')
+            || (!tasks.length && (planPart !== 0 || (!hierarchy?.chronicle?.request && !expectedJobId)))) {
+            rejectPlan('Invalid Build Lock tasks.', 400);
+        }
+        const packed = tasks.map(task => ({
+            indexes: taskIndexes([task]),
+            fingerprints: [...taskFingerprints([task])],
+            packed: gzipSync(JSON.stringify(task), { level: 1 }),
+        }));
+        const bytes = packed.reduce((sum, task) => sum + task.packed.length, 0)
+            + (planPart === 0 && hierarchy ? Buffer.byteLength(JSON.stringify(hierarchy)) : 0);
+        if (plan.bytes + bytes > MAX_PLAN_BYTES) {
+            clearTimeout(plan.timer);
+            pendingPlans.delete(key);
+            rejectPlan('Full Build Lock plan exceeds the server staging budget. No partial plan was started.', 413);
+        }
+        let through = plan.through;
+        for (const index of taskIndexes(tasks)) {
+            if (!Number.isSafeInteger(index) || index <= through) rejectPlan('Build Lock source messages must be in order.', 400);
+            through = index;
+        }
+        plan.through = through;
+        plan.tasks.push(...packed);
+        plan.bytes += bytes;
+        if (planPart === 0) plan.hierarchy = hierarchy;
+        plan.nextPart++;
+        clearTimeout(plan.timer);
+        plan.timer = setTimeout(() => pendingPlans.delete(key), PLAN_TTL).unref();
+        return { staged: true };
+    }
+    if (planPart !== plan.nextPart) rejectPlan('Build Lock plan is incomplete.');
+    const active = activeDetachedJob(activeKey);
+    if ((active && active.id !== expectedJobId) || (!active && activeByWorld.has(activeKey))) {
+        rejectPlan('Another build started or is stopping.');
+    }
+    if (active) {
+        if (active.sourcePlan) rejectPlan('This chat already has a background build.');
+        const remaining = plan.tasks.filter(task => {
+            const included = task.fingerprints.filter(([index, fingerprint]) => {
+                if (!active.sourceFingerprints.has(index)) return false;
+                if (active.sourceFingerprints.get(index) !== fingerprint) rejectPlan('Running build coverage changed during upload.');
+                return true;
+            }).length;
+            if (included > 0 && included < task.indexes.length) rejectPlan('Running build coverage changed during upload.');
+            return included === 0;
+        });
+        for (const task of remaining) {
+            active.tasks.push({ ...task, allowStateUpdates: true });
+            for (const [index, fingerprint] of task.fingerprints) active.sourceFingerprints.set(index, fingerprint);
+        }
+        active.total += remaining.length;
+        active.hierarchy = plan.hierarchy || active.hierarchy;
+        active.pinned = true;
+        active.planRequestId = requestId;
+        active.adoptedPlan = true;
+        clearTimeout(plan.timer);
+        pendingPlans.delete(key);
+        return { job: active, existing: true };
+    }
+    if (!plan.tasks.length && !plan.hierarchy?.chronicle?.request) {
+        clearTimeout(plan.timer);
+        pendingPlans.delete(key);
+        return { empty: true };
+    }
+    const created = createDetachedJob(req, { worldId, chatKey, requestId, reason: 'pinned-build', tasks: plan.tasks,
+        hierarchy: plan.hierarchy, requestIdleTimeoutMs: payload.requestIdleTimeoutMs }, storage, options, true);
+    created.job.planRequestId = requestId;
+    clearTimeout(plan.timer);
+    pendingPlans.delete(key);
+    return created;
+}
+
+export function queueDetachedSource(req, payload, storage, options) {
+    const { worldId, chatKey, requestId, sourcePlan, hierarchy } = payload;
+    if (typeof requestId !== 'string' || !/^[\w-]{1,80}$/u.test(requestId) || typeof chatKey !== 'string' || !chatKey
+        || !Array.isArray(sourcePlan?.messages)) rejectPlan('Invalid background build source.', 400);
+    const activeKey = `${req.user.directories.root}|${worldId}|${chatKey}`;
+    const accepted = [...jobs.values()].find(job => job.activeKey === activeKey && job.sourceRequestIds?.has(requestId));
+    if (accepted) return { job: accepted, existing: accepted.sourceRequestIds.get(requestId) };
+    const active = activeDetachedJob(activeKey);
+    if (!active && activeByWorld.has(activeKey)) rejectPlan('Another build started or is stopping.');
+    const { requests } = sourcePlan;
+    const validMessage = message => Number.isSafeInteger(message?.index) && message.index >= 0
+        && typeof message.name === 'string' && typeof message.text === 'string' && Boolean(message.text.trim())
+        && typeof message.isUser === 'boolean';
+    const validTemplate = template => Array.isArray(template?.messages) && template.messages.some(message =>
+        message?.role === 'user' && typeof message.content === 'string' && message.content.includes(DETACHED_DIGEST_PROMPT));
+    if (sourcePlan.messages.length && (!validTemplate(requests?.request)
+        || TASK_REQUEST_FIELDS.some(field => requests[field] != null && !validTemplate(requests[field])))) {
+        rejectPlan('The extraction model request could not be prepared for background Build.', 400);
+    }
+    let bytes = Buffer.byteLength(JSON.stringify({ requests, hierarchy, settings: sourcePlan.settings }));
+    if (bytes > MAX_PINNED_SOURCE_BYTES) rejectPlan('This chat’s background build source is too large. No partial build was started.', 413);
+    let previous = null;
+    const messages = [];
+    const fingerprints = new Map();
+    for (const input of sourcePlan.messages) {
+        if (!validMessage(input) || (previous && input.index <= previous.index)) {
+            rejectPlan('Background build source messages must be in order.', 400);
+        }
+        const { index, name, text, isUser } = input;
+        const message = { index, name, text, isUser };
+        const supplied = input.attribution;
+        const preceding = previous?.index === index - 1 ? previous : supplied;
+        if (!isUser && validMessage(preceding) && preceding.isUser && preceding.index < index) {
+            const { index, name, text } = preceding;
+            message.attribution = { index, name, text, isUser: true };
+        }
+        bytes += Buffer.byteLength(text) + Buffer.byteLength(name) + 64
+            + (preceding === supplied && message.attribution ? Buffer.byteLength(supplied.text) + Buffer.byteLength(supplied.name) + 64 : 0);
+        if (bytes > MAX_PINNED_SOURCE_BYTES) rejectPlan('This chat’s background build source is too large. No partial build was started.', 413);
+        previous = message;
+        const fingerprint = fingerprintMessage(message);
+        if (active?.sourceFingerprints.has(index)) {
+            if (active.sourceFingerprints.get(index) !== fingerprint) rejectPlan('Running build coverage changed during upload.');
+            continue;
+        }
+        messages.push(message);
+        fingerprints.set(index, fingerprint);
+    }
+    const plan = {
+        messages, requests, cursor: 0,
+        groupSize: resolveDigestGroupSize(sourcePlan.groupSize),
+        chunkTokens: Math.max(1, Math.min(1_000_000, Number(sourcePlan.chunkTokens) || 8000)),
+        settings: {
+            extractionTaskTemplate: typeof sourcePlan.settings?.extractionTaskTemplate === 'string' ? sourcePlan.settings.extractionTaskTemplate : undefined,
+            extractionOutputTokens: Number(sourcePlan.settings?.extractionOutputTokens) || 0,
+            detail: sourcePlan.settings?.detail,
+        },
+    };
+    if (active) {
+        // The running job keeps its controller and any model request already
+        // in flight. A repeated click cannot reset an accepted source queue.
+        if (!active.sourcePlan) {
+            active.sourcePlan = plan;
+            active.hierarchy = hierarchy || active.hierarchy;
+            for (const [index, fingerprint] of fingerprints) active.sourceFingerprints.set(index, fingerprint);
+        } else if (messages.length) {
+            rejectPlan('This chat already has a background build. Let it finish before adding newly eligible messages.');
+        }
+        active.pinned = true;
+        active.sourceRequestIds ??= new Map();
+        active.sourceRequestIds.set(requestId, true);
+        return { job: active, existing: true };
+    }
+    if (!messages.length && !hierarchy?.chronicle?.request) return { empty: true };
+    const created = createDetachedJob(req, { ...payload, reason: 'pinned-build', tasks: [] }, storage, options, true, plan);
+    created.job.sourceFingerprints = fingerprints;
+    created.job.sourceRequestIds = new Map([[requestId, false]]);
+    return created;
+}
+
 export function createDetachedJob(req, payload, storage, {
     fetchImpl = fetch,
     requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     retryDelayMs = DEFAULT_RETRY_DELAY_MS,
     maxRetryDelayMs = MAX_RETRY_DELAY_MS,
     maxNetworkAttempts = DEFAULT_MAX_NETWORK_ATTEMPTS,
-} = {}) {
+} = {}, fullPlan = false, sourcePlan = null) {
     const worldId = String(payload?.worldId || '');
     const chatKey = String(payload?.chatKey || '');
-    const tasks = Array.isArray(payload?.tasks) ? payload.tasks.filter(task => Array.isArray(task?.messages) && task.messages.length && task.request && typeof task.request === 'object') : [];
+    const tasks = fullPlan ? payload.tasks : (Array.isArray(payload?.tasks) ? payload.tasks.filter(task => Array.isArray(task?.messages) && task.messages.length && task.request && typeof task.request === 'object') : []);
     const hierarchy = payload?.hierarchy;
-    const chronicleOnly = payload?.reason === 'chronicle' && Array.isArray(payload?.tasks) && payload.tasks.length === 0
+    const chronicleOnly = (payload?.reason === 'chronicle' || fullPlan) && Array.isArray(payload?.tasks) && payload.tasks.length === 0
         && hierarchy?.chronicle?.request && hierarchy?.chronicle?.placeholder && hierarchy?.chronicle?.taskTemplate;
-    if (!worldId || !chatKey || (!tasks.length && !chronicleOnly)) throw Object.assign(new Error('Detached extraction requires a world, chat, and at least one task or a Chronicle promotion plan.'), { status: 400 });
-    if (tasks.length > 1000 || tasks.some(task => task.messages.length > 64)) {
+    if (!worldId || !chatKey || (!tasks.length && !chronicleOnly && !sourcePlan?.messages.length)) throw Object.assign(new Error('Detached extraction requires a world, chat, and at least one task, source batch, or Chronicle promotion plan.'), { status: 400 });
+    if (!fullPlan && (tasks.length > 1000 || tasks.some(task => task.messages.length > 64))) {
         throw Object.assign(new Error('Detached extraction job is too large.'), { status: 413 });
     }
     const activeKey = `${req.user.directories.root}|${worldId}|${chatKey}`;
     const existingId = activeByWorld.get(activeKey);
-    if (existingId && jobs.has(existingId)) return { job: jobs.get(existingId), existing: true };
+    if (existingId && jobs.has(existingId)) {
+        const job = jobs.get(existingId);
+        if (payload.reason === 'pinned-build' && activeDetachedJob(activeKey)) job.pinned = true;
+        return { job, existing: true };
+    }
     const requestId = String(payload.requestId || '');
     const completed = requestId && [...jobs.values()].find(job => job.activeKey === activeKey && job.requestId === requestId);
     if (completed) return { job: completed, existing: true };
     const backend = backendContext(req);
+    const indexes = taskIndexes(tasks);
     const job = {
         id: crypto.randomUUID(),
         worldId,
         chatKey,
         requestId,
         tasks,
+        sourcePlan,
+        sourceFingerprints: taskFingerprints(tasks),
         hierarchy: payload?.hierarchy && typeof payload.hierarchy === 'object' ? payload.hierarchy : null,
         reason: String(payload.reason || 'manual'),
+        pinned: payload.reason === 'pinned-build',
         allowStateUpdates: payload.allowStateUpdates !== false,
         activeKey,
         backendUrl: backend.url,
@@ -742,8 +1063,8 @@ export function createDetachedJob(req, payload, storage, {
         createdAt: new Date().toISOString(),
         current: 0,
         total: tasks.length,
-        from: tasks[0]?.messages[0]?.index ?? null,
-        to: tasks.at(-1)?.messages.at(-1)?.index ?? null,
+        from: indexes[0] ?? null,
+        to: indexes.at(-1) ?? null,
         chunks: 0,
         messages: 0,
         splits: 0,
@@ -778,15 +1099,21 @@ export function listDetachedJobs(req, { worldId = '', chatKey = '' } = {}) {
         .map(publicJob);
 }
 
-export function cancelDetachedJob(req, id) {
+export function cancelDetachedJob(req, id, { unlessPinned = false } = {}) {
     const job = jobs.get(String(id || ''));
     if (!job || !job.activeKey.startsWith(`${req.user.directories.root}|`)) return null;
+    if (unlessPinned && job.pinned) return publicJob(job);
     job.cancelled = true;
     job.controller.abort();
     if (job.status === 'queued') {
         job.status = 'cancelled';
         job.completedAt = new Date().toISOString();
         activeByWorld.delete(job.activeKey);
+        job.tasks = [];
+        job.sourcePlan = null;
+        job.hierarchy = null;
+        job.backendHeaders = null;
+        job.sourceFingerprints.clear();
     }
     return publicJob(job);
 }

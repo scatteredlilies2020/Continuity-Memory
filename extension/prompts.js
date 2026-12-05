@@ -327,8 +327,8 @@ export function renderPromptTemplate(template, values, required = []) {
     for (const name of required) {
         if (!source.includes(`{{${name}}}`)) source += `${source.trim() ? '\n\n' : ''}{{${name}}}`;
     }
-    for (const [name, value] of Object.entries(values)) {
-        source = source.replaceAll(`{{${name}}}`, String(value ?? ''));
-    }
-    return source.trim();
+    // Substitute only the template itself, not placeholders or replacement
+    // patterns that happen to appear in messages or other injected text.
+    return source.replace(/\{\{([^{}]+)\}\}/gu, (placeholder, name) =>
+        Object.hasOwn(values, name) ? String(values[name] ?? '') : placeholder).trim();
 }
