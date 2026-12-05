@@ -54,7 +54,7 @@ test('background memory resumes only after the visible reply returns', async () 
     const received = source.slice(receivedStart, receivedEnd);
     assert.match(received, /if \(runtime\.paused\) return/u);
     assert.match(received, /backgroundMemoryWork\.schedule\(\)/u);
-    assert.doesNotMatch(received, /Embedding|embedding/u);
+    assert.match(received, /scheduleMessageEmbeddingSync\(\)/u);
 });
 
 test('background memory captures the runtime stop sequence before processing', async () => {
@@ -156,12 +156,14 @@ test('an explicit vector query enforces the embedding coverage policy', async ()
     assert.doesNotMatch(source, /await activeSync/u);
 });
 
-test('unchanged replies do not schedule embeddings while memory revisions do', async () => {
+test('sent messages, real replies and saved revisions wake embedding sync without awaiting it', async () => {
     const source = await import('node:fs/promises').then(fs => fs.readFile(new URL('../extension/index.js', import.meta.url), 'utf8'));
     const receivedStart = source.indexOf('eventSource.on(event_types.MESSAGE_RECEIVED');
     const receivedEnd = source.indexOf('eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY', receivedStart);
     const received = source.slice(receivedStart, receivedEnd);
-    assert.doesNotMatch(received, /Embedding|embedding|scheduleEmbeddingIndexSync/u);
+    assert.match(source, /eventSource\.on\(event_types\.MESSAGE_SENT, scheduleMessageEmbeddingSync\)/u);
+    assert.match(received, /scheduleMessageEmbeddingSync\(\)/u);
+    assert.doesNotMatch(received, /await .*Embedding/u);
     assert.match(source, /worldRevision !== lastObservedWorldRevision/u);
     assert.match(source, /scheduleEmbeddingIndexSync\(state\.world, 300, changedDuringSession\)/u);
     assert.doesNotMatch(source, /continueEmbeddingAfterReplyRelease|ensureEmbeddingCoverage|generationEmbeddingCompletion/u);
@@ -197,12 +199,12 @@ test('embedding builds are serialized across restored browser page instances', a
     assert.match(source, /continuity-embedding-index:/u);
 });
 
-test('automatic embedding sync is revision-driven; manual vector commands are separate from memory Build', async () => {
+test('automatic embedding sync needs saved records, not reply coverage; manual vector commands stay separate', async () => {
     const retrieval = await import('node:fs/promises').then(fs => fs.readFile(new URL('../extension/embedding-retrieval.js', import.meta.url), 'utf8'));
     const ui = await import('node:fs/promises').then(fs => fs.readFile(new URL('../extension/ui.js', import.meta.url), 'utf8'));
     assert.match(retrieval, /allowAutomaticBuild && settings\.embeddingAutoSync/u);
-    assert.match(retrieval, /if \(!automaticEmbeddingCoverageReady\(current\)\) return;/u);
-    assert.match(retrieval, /resumeEmbeddingIndexing\(current\)/u);
+    assert.match(retrieval, /if \(!currentRecords\(current\)\.length/u);
+    assert.match(retrieval, /\? ensureEmbeddingIndex\(current\)/u);
     assert.match(ui, /continuity_embedding_build'[\s\S]*resumeEmbeddingIndexing\(runtime\.world\)/u);
     assert.match(ui, /continuity_embedding_rebuild'[\s\S]*rebuildEmbeddingIndex\(runtime\.world\)/u);
     const restart = ui.slice(ui.indexOf('async function restartBuild()'), ui.indexOf('async function rebuildHierarchy()'));

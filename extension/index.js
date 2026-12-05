@@ -8,7 +8,7 @@ import { applyExtractionRequestSettings, getProcessingCoverage, getTailRollbackS
 import { buildMemoryPrompt, prepareRetrievalCorpus } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1';
 import { invalidateRuntimeWork, invalidateStoryWork, isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { getBoundWorldId, getChatKey, getSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
-import { ensureCurrentChatMemory, initUI, refreshModelProfiles, renderChronicleTokenCount, renderRuntime, refreshWorlds, restorePendingExtractionReview } from './ui.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=3&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=2&settings-status=1&clear-problems=2&historical-recall=1&embedding-discovery=3&model-selection=1&connection-memory=1&continuity-recheck=1&storage-conversion=1&tail-recovery=1&device-alias=1&portable-vectors=1&cache-status=1&branch-vectors=1&chronicle-defer=3&chronicle-token-meter=1&digest-narrative=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&request-idle=1&pinned-builds=7';
+import { ensureCurrentChatMemory, initUI, refreshModelProfiles, renderChronicleTokenCount, renderRuntime, refreshWorlds, restorePendingExtractionReview } from './ui.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=3&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=2&settings-status=1&clear-problems=2&historical-recall=1&embedding-discovery=3&model-selection=1&connection-memory=1&continuity-recheck=1&storage-conversion=1&tail-recovery=1&device-alias=1&portable-vectors=1&cache-status=1&branch-vectors=1&chronicle-defer=3&chronicle-token-meter=1&digest-narrative=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&request-idle=1&pinned-builds=7&embedding-background=1';
 import { resolveInjectionPlacement } from './injection-placement.js';
 import { clearPromptManagerInjection, configurePromptManagerInjection } from './prompt-manager-injection.js';
 import { blankSavedPromptMemory, isUnsavedPromptExport } from './preset-leak-guard.js';
@@ -17,7 +17,7 @@ import { injectionScope, latestAvailableWorld, prepareInjectionSnapshot, readyIn
 import { getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { resolveDeletedChatBinding, resolveRenamedChatBinding } from './chat-ownership.js?v=0.15.0-testing.30';
 import { collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
-import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
+import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1';
 import { previewRetrieval } from './retrieval-preview.js?pending-recovery=1';
 import { isTransientApiError } from './errors.js?network-retry=1';
 import { asRoleplayBlockingError, isRoleplayBlockingError, roleplaySourceMessages, shouldGateRoleplayGeneration, sourceMutationPolicy } from './generation-policy.js?v=0.15.0-testing.30&output-recovery=1';
@@ -895,7 +895,7 @@ async function onChatRenamed(eventData) {
 }
 
 async function init() {
-    const templateResponse = await fetch(new URL('./settings.html?v=0.15.0-testing.34&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&clear-problems=2&rebuild-controls=1&continuity-recheck=1&model-selection=1&connection-memory=1&mobile-buttons=1&storage-conversion=1&build-memory-budget=3&build-lock=2', import.meta.url));
+    const templateResponse = await fetch(new URL('./settings.html?v=0.15.0-testing.34&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&clear-problems=2&rebuild-controls=1&continuity-recheck=1&model-selection=1&connection-memory=1&mobile-buttons=1&storage-conversion=1&build-memory-budget=3&build-lock=2&embedding-background=1', import.meta.url));
     if (!templateResponse.ok) throw new Error(`Could not load settings template: ${templateResponse.status} ${templateResponse.statusText}`);
     const html = $(await templateResponse.text());
     const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
@@ -958,6 +958,14 @@ async function init() {
             if (!runtime.paused) backgroundMemoryWork.schedule(0);
         });
     }
+    const scheduleMessageEmbeddingSync = () => {
+        const settings = getSettings();
+        if (settings.enabled && settings.embeddingAutoSync && settings.retrievalMode === 'embedding-hybrid'
+            && !runtime.paused && runtime.world?.id && runtime.world.id === getBoundWorldId()) {
+            scheduleEmbeddingIndexSync(runtime.world);
+        }
+    };
+    if (event_types.MESSAGE_SENT) eventSource.on(event_types.MESSAGE_SENT, scheduleMessageEmbeddingSync);
     eventSource.on(event_types.MESSAGE_RECEIVED, (_index, type) => {
         scheduleInjectionRefresh();
         if (type === 'first_message' || !type && !(getContext().chat || []).some(message => message.is_user)) return;
@@ -965,6 +973,7 @@ async function init() {
         lastOpenedChatKey = automaticWorkChatKey;
         if (runtime.paused) return;
         backgroundMemoryWork.schedule();
+        scheduleMessageEmbeddingSync();
     });
     eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, eventData => {
         if (!shouldCapturePromptMeasurement(eventData)) return;

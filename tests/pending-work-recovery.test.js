@@ -138,29 +138,43 @@ test('a browser-side disconnect does not cancel a server job; CM Stop does', asy
 
 const indexSource = readFileSync(new URL('../extension/index.js', import.meta.url), 'utf8');
 test('greetings and paused memory do not trigger background requests; accepted replies enable the current chat only', () => {
-    let listener, scheduled = 0;
-    const scope = vm.createContext({ event_types: { MESSAGE_RECEIVED: 'received' },
-        eventSource: { on: (_name, callback) => { listener = callback; } },
-        automaticWorkChatKey: null, lastOpenedChatKey: null, runtime: { paused: false },
+    const listeners = new Map();
+    let scheduled = 0, embeddingSchedules = 0;
+    const scope = vm.createContext({ event_types: { MESSAGE_RECEIVED: 'received', MESSAGE_SENT: 'sent' },
+        eventSource: { on: (name, callback) => { listeners.set(name, callback); } },
+        automaticWorkChatKey: null, lastOpenedChatKey: null, runtime: { paused: false, world: { id: 'world' } },
         scheduleInjectionRefresh() {}, getChatKey: () => 'chat',
+        getSettings: () => ({ enabled: true, embeddingAutoSync: true, retrievalMode: 'embedding-hybrid' }),
+        getBoundWorldId: () => 'world',
+        scheduleEmbeddingIndexSync: () => { embeddingSchedules++; },
         getContext: () => ({ chat: [{ is_user: true }] }),
         backgroundMemoryWork: { schedule: () => { scheduled++; } },
     });
-    vm.runInContext(indexSource.match(/    eventSource.on\(event_types.MESSAGE_RECEIVED,[^]*?^    \}\);/m)[0], scope);
+    vm.runInContext(indexSource.match(/    const scheduleMessageEmbeddingSync = [^]*?    eventSource.on\(event_types.MESSAGE_RECEIVED,[^]*?^    \}\);/m)[0], scope);
+    const listener = listeners.get('received');
     listener(0, 'first_message');
     assert.equal(scheduled, 0);
+    assert.equal(embeddingSchedules, 0);
     assert.equal(scope.automaticWorkChatKey, null);
     scope.runtime.paused = true;
     listener(2, 'normal');
     assert.equal(scheduled, 0);
+    assert.equal(embeddingSchedules, 0);
     scope.runtime.paused = false;
     listener(2, 'normal');
     assert.equal(scheduled, 1);
+    assert.equal(embeddingSchedules, 1);
     assert.equal(scope.automaticWorkChatKey, 'chat');
     assert.equal(scope.lastOpenedChatKey, 'chat');
     scope.getContext = () => ({ chat: [{ is_user: false }] });
     listener(1, 'continue');
     assert.equal(scheduled, 2, 'An explicit Continue is accepted play without a typed user message.');
+    assert.equal(embeddingSchedules, 2);
+    listeners.get('sent')();
+    assert.equal(embeddingSchedules, 3, 'sending a message also wakes the index');
+    scope.getBoundWorldId = () => 'another-world';
+    listeners.get('sent')();
+    assert.equal(embeddingSchedules, 3, 'switching chats must not accidentally index the previous chat');
 });
 
 test('background previews do not prepare, repair or generate memory', () => {

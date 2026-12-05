@@ -1,4 +1,4 @@
-import { getRequestHeaders } from '/script.js';
+import { getRequestHeaders, isGenerating } from '/script.js';
 import { buildEmbeddingDocuments, buildEmbeddingQuery, semanticRanksFromResponse } from './embedding-index.js?v=0.15.0-testing.30&historical-recall=1';
 import { resolveIndexedEmbeddingProvider } from './embedding-provider.js?portable-vectors=1';
 import { getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
@@ -7,7 +7,7 @@ import { createVectorStorageRequester, vectorStorageError } from './vector-stora
 import { embeddingRetryDelay, isRetryableEmbeddingError } from './embedding-retry.js?v=0.15.0-testing.30';
 import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1';
 import { asRoleplayBlockingError } from './generation-policy.js?v=0.15.0-testing.30';
-import { embeddingCoverageReady } from './embedding-policy.js';
+import { embeddingCatchUpEligible, embeddingCoverageReady } from './embedding-policy.js?embedding-background=1';
 import { embeddingCollectionId as collectionId } from './embedding-portability.js?branch-vectors=1';
 import { getProcessingCoverage } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
 
@@ -116,11 +116,10 @@ function embeddingBuildAllowed() {
     return getSettings().retrievalMode === 'embedding-hybrid' && indexingControl === 'running' && !memoryBuildHolds;
 }
 
-function automaticEmbeddingCoverageReady(world) {
+function shouldWaitForEmbeddingIndex(world) {
     const { total, processed, buffered } = getProcessingCoverage(world);
     // The newest unprocessed messages are deliberately left raw by Digest.
-    const eligible = total - buffered;
-    return eligible > 0 && processed / eligible >= 0.8;
+    return embeddingCatchUpEligible(processed, total - buffered);
 }
 
 function detachedMemoryBuildActive(world) {
@@ -498,27 +497,22 @@ export function scheduleEmbeddingIndexSync(world, delay = 300, allowAutomaticBui
         const settings = getSettings();
         if (settings.retrievalMode !== 'embedding-hybrid' || indexingControl !== 'running' || memoryBuildHolds || runtime.paused) return;
         if (runtime.world?.id !== worldId) return;
-        if (runtime.processing || runtime.queue?.length || detachedMemoryBuildActive(runtime.world)) {
+        if (isGenerating() || runtime.roleplayGate?.active || runtime.processing || runtime.queue?.length || detachedMemoryBuildActive(runtime.world)) {
             scheduleEmbeddingIndexSync(runtime.world, Math.max(300, delay), allowAutomaticBuild);
             return;
         }
         const current = runtime.world;
-        const buildEpoch = memoryBuildEpoch;
-        if (!automaticEmbeddingCoverageReady(current)) return;
-        const task = allowAutomaticBuild && settings.embeddingAutoSync
-            ? resumeEmbeddingIndexing(current)
-            : inspectEmbeddingIndex(current).then(index => {
-                if (runtime.world?.id !== worldId || buildEpoch !== memoryBuildEpoch
-                    || runtime.processing || runtime.queue?.length || detachedMemoryBuildActive(current)
-                    || runtime.world.revision !== current.revision) return index;
-                // Resume a saved partial build even when the memory revision
-                // has not changed since opening the chat or generating a reply.
-                if (allowAutomaticBuild && index.status === 'incomplete' && settings.embeddingAutoSync && indexingControl === 'running') {
-                    return resumeEmbeddingIndexing(current);
-                }
-                return index;
-            });
-        task.catch(error => console.warn('[Continuity] Embedding index check or synchronization failed; local retrieval remains available.', error));
+        if (!currentRecords(current).length && !syncedIndexes.has(worldId) && !buildRecords.has(worldId)) return;
+        const task = async () => {
+            if (syncedIndexes.has(worldId) || activeWorldSyncs.has(worldId)) {
+                const signature = indexSignature(current, providerRequest(current));
+                if (syncedIndexes.get(worldId) === signature || activeSyncs.has(signature)) return;
+            }
+            return allowAutomaticBuild && settings.embeddingAutoSync
+                ? ensureEmbeddingIndex(current)
+                : inspectEmbeddingIndex(current);
+        };
+        task().catch(error => console.warn('[Continuity] Embedding index check or synchronization failed; local retrieval remains available.', error));
     }, Math.max(0, delay));
     syncTimers.set(worldId, { timer, allowAutomaticBuild });
 }
@@ -578,7 +572,7 @@ function waitForGenerationEmbeddingCoverage(world, work, signal) {
 
 export async function ensureGenerationEmbeddingIndex(world, { signal } = {}) {
     if (memoryBuildHolds || runtime.paused || detachedMemoryBuildActive(world)
-        || getSettings().retrievalMode !== 'embedding-hybrid' || !automaticEmbeddingCoverageReady(world)) return;
+        || getSettings().retrievalMode !== 'embedding-hybrid' || !shouldWaitForEmbeddingIndex(world)) return;
     const buildEpoch = memoryBuildEpoch;
     await prepareProvider(world, signal);
     while (true) {
@@ -607,7 +601,9 @@ export async function ensureGenerationEmbeddingIndex(world, { signal } = {}) {
 export async function queryEmbeddingMemory(world, messages, { signal, deadline, onDispatch } = {}) {
     checkRetrievalDeadline(signal, deadline);
     if (memoryBuildHolds || detachedMemoryBuildActive(world)) return new Map();
-    if (!syncedIndexes.has(world.id) && !automaticEmbeddingCoverageReady(world)) return new Map();
+    // Early replies use local recall without contacting the vector provider.
+    // The independent background timer can start as soon as records are saved.
+    if (!shouldWaitForEmbeddingIndex(world)) return new Map();
     const buildEpoch = memoryBuildEpoch;
     const settings = getSettings();
     const provider = await prepareProvider(world, signal);
@@ -623,7 +619,7 @@ export async function queryEmbeddingMemory(world, messages, { signal, deadline, 
     if (index.status === 'empty' && total === 0) return new Map();
     const completeIndex = index.status === 'ready' && indexed === total;
     if (!completeIndex && !embeddingCoverageReady(indexed, total)) {
-        if (memoryBuildHolds || !automaticEmbeddingCoverageReady(world)) return new Map();
+        if (memoryBuildHolds || !shouldWaitForEmbeddingIndex(world)) return new Map();
         if (index.status === 'incomplete' && settings.embeddingAutoSync && indexingControl === 'running') {
             scheduleEmbeddingIndexSync(world);
         }

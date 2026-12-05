@@ -36,7 +36,7 @@ function queryFixture(overrides = {}) {
     const requests = [];
     const context = {
         checkRetrievalDeadline, embeddingCoverageReady, getSettings: () => ({}), providerRequest: () => ({ fingerprint: 'provider', body: {} }),
-        memoryBuildHolds: 0, memoryBuildEpoch: 0, automaticEmbeddingCoverageReady: () => true, detachedMemoryBuildActive: () => false,
+        memoryBuildHolds: 0, memoryBuildEpoch: 0, shouldWaitForEmbeddingIndex: () => true, detachedMemoryBuildActive: () => false,
         prepareProvider: async () => ({ fingerprint: 'provider', body: {} }),
         indexSignature: () => 'signature', syncedIndexes: new Map([['world', 'signature']]), queryCache: new Map(),
         buildEmbeddingQuery: () => 'current query', buildEmbeddingDocuments: () => [], collectionId: () => 'collection',

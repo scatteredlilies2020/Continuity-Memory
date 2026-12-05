@@ -1,4 +1,10 @@
 export const MINIMUM_EMBEDDING_COVERAGE = 0.9;
+export const MINIMUM_PROCESSED_MESSAGES_FOR_EMBEDDING_WAIT = 24;
+
+export function embeddingCatchUpEligible(processed, eligible) {
+    return processed >= MINIMUM_PROCESSED_MESSAGES_FOR_EMBEDDING_WAIT
+        && embeddingCoverageReady(processed, eligible, 0.8);
+}
 
 export function embeddingCoverage(indexed, total) {
     const available = Math.max(0, Number(indexed) || 0);

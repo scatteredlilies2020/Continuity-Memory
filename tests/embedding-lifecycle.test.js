@@ -7,7 +7,7 @@ import { resolveIndexedEmbeddingProvider } from '../extension/embedding-provider
 import { createVectorStorageRequester, vectorStorageError } from '../extension/vector-storage-client.js';
 import { embeddingRetryDelay, isRetryableEmbeddingError } from '../extension/embedding-retry.js';
 import { checkRetrievalDeadline } from '../extension/retrieval-assist.js';
-import { embeddingCoverageReady } from '../extension/embedding-policy.js';
+import { embeddingCatchUpEligible, embeddingCoverageReady } from '../extension/embedding-policy.js';
 import { embeddingCollectionId } from '../extension/embedding-portability.js';
 import { asRoleplayBlockingError, isRoleplayBlockingError } from '../extension/generation-policy.js';
 
@@ -29,8 +29,8 @@ function harness(fetchFn, overrides = {}) {
         buildEmbeddingDocuments, buildEmbeddingQuery, semanticRanksFromResponse, resolveIndexedEmbeddingProvider,
         collectionId: embeddingCollectionId,
         createVectorStorageRequester: () => createVectorStorageRequester(fetchFn, { portable: false }), vectorStorageError,
-        embeddingRetryDelay, isRetryableEmbeddingError, checkRetrievalDeadline, embeddingCoverageReady, asRoleplayBlockingError,
-        getSettings: () => settings, getRequestHeaders: () => ({}), runtime,
+        embeddingRetryDelay, isRetryableEmbeddingError, checkRetrievalDeadline, embeddingCatchUpEligible, embeddingCoverageReady, asRoleplayBlockingError,
+        getSettings: () => settings, getRequestHeaders: () => ({}), isGenerating: () => false, runtime,
         getProcessingCoverage: () => ({ processed: 80, total: 120, buffered: 20 }),
         onRuntimeChange: listener => { listeners.add(listener); return () => listeners.delete(listener); },
         updateRuntime: patch => { Object.assign(runtime, patch); for (const listener of listeners) listener(runtime); },
@@ -396,22 +396,66 @@ test('automatic checks respect an explicitly paused or stopped embedding build',
     }
 });
 
-test('automatic timer and reply catch-up skip indexing below 80% of eligible messages', async () => {
-    let processed = 79;
+test('new and still-catching-up chats build saved memory without making roleplay wait for vectors', async () => {
+    for (const [processed, eligible] of [[8, 8], [79, 100]]) {
+        const started = deferred(), release = deferred(), complete = deferred();
+        const saved = new Set(), calls = [];
+        const { api, runtime } = harness(async (url, options) => {
+            calls.push(url);
+            if (url.endsWith('/list')) return json([...saved]);
+            started.resolve();
+            await release.promise;
+            for (const item of JSON.parse(options.body).items) saved.add(item.hash);
+            if (saved.size === 85) complete.resolve();
+            return json({ ok: true });
+        }, { getProcessingCoverage: () => ({ processed, total: eligible + 20, buffered: 20 }) });
+        api.scheduleEmbeddingIndexSync(runtime.world, 0);
+        await within(started.promise);
+        try {
+            await within(api.ensureGenerationEmbeddingIndex(runtime.world));
+            assert.equal((await within(api.queryEmbeddingMemory(runtime.world, [{ mes: 'Continue' }]))).size, 0);
+            assert.equal(calls.length, 2, 'the reply must not inspect, query, or wait on the running index');
+        } finally {
+            release.resolve();
+        }
+        await within(complete.promise);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(runtime.embeddingIndex.status, 'ready');
+        const finishedCalls = calls.length;
+        api.scheduleEmbeddingIndexSync(runtime.world, 0);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(calls.length, finishedCalls, 'another message must not re-embed or inspect unchanged memory');
+    }
+});
+
+test('an empty chat schedules no provider requests', async () => {
     let calls = 0;
-    const { api, runtime } = harness(async url => {
-        calls++;
-        return json(url.endsWith('/list') ? [] : { ok: true });
-    }, { getProcessingCoverage: () => ({ processed, total: 120, buffered: 20 }) });
+    const { api, runtime } = harness(async () => { calls++; return json([]); },
+        { getProcessingCoverage: () => ({ processed: 0, total: 2, buffered: 2 }) });
+    runtime.world = { id: 'empty', revision: 1 };
     api.scheduleEmbeddingIndexSync(runtime.world, 0);
-    await api.ensureGenerationEmbeddingIndex(runtime.world);
-    assert.equal((await api.queryEmbeddingMemory(runtime.world, [])).size, 0);
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(calls, 0);
+});
 
-    processed = 80;
-    await api.ensureGenerationEmbeddingIndex(runtime.world);
-    assert.ok(calls > 0);
+test('an automatic check queued by a message waits until visible generation is idle', () => {
+    let generating = true;
+    let calls = 0;
+    const timers = [];
+    const { api, runtime } = harness(async () => { calls++; return json([]); }, {
+        isGenerating: () => generating,
+        setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
+    });
+    api.scheduleEmbeddingIndexSync(runtime.world, 0);
+    timers.shift().callback();
+    assert.equal(calls, 0);
+    assert.equal(timers[0].delay, 300);
+    generating = false;
+    // A chat switch before the retry must still discard this automatic check.
+    runtime.world = { ...runtime.world, id: 'another-chat' };
+    timers.shift().callback();
+    assert.equal(timers.length, 0);
+    assert.equal(calls, 0);
 });
 
 test('memory Build drains one in-flight batch and suppresses queued and manually started vectors until released', async () => {
