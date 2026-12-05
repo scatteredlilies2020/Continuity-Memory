@@ -38,6 +38,7 @@ import { buildThinkingRequest, isMandatoryThinkingError, isThinkingControlError,
 import { isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, RUNTIME_CANCELLED_CODE, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30';
 import { completedDetachedWorldIsNewer, detachedProgressNeedsRefresh, latestCompletedDetachedJob } from './detached-reconnect-policy.js?v=0.15.0-testing.30';
 import { MAX_DETACHED_BUILD_CHUNKS, remainingDetachedBytes } from './detached-build-budget.js';
+import { isRunningBuild, PINNED_BUILD_REASON } from './pinned-builds.js';
 import { isActiveState, latestSourceRange } from './state-lifecycle.js';
 import { temporalContext } from './temporal-anchors.js';
 import { withholdCopiedStatusPanelRecords } from './status-panel.js';
@@ -111,6 +112,7 @@ const JSON_SHAPE_EXAMPLE = DIGEST_EXTRACTION_FIELD_GUIDE;
 
 let activeExtractionThinkingMode = null;
 const watchedDetachedJobs = new Set();
+const watchedPinnedBuilds = new Map();
 const activeDetachedJobs = new Set();
 
 onRuntimeStop(async () => {
@@ -1027,6 +1029,7 @@ async function waitForDetachedJob(id, worldId = '', expectedEpoch = null) {
 async function reconnectDetachedExtraction(worldId, chatKey) {
     const epoch = runtime.generation;
     const current = () => runtime.generation === epoch && getChatKey() === chatKey && getBoundWorldId() === worldId;
+    let pinnedWatchId;
     try {
         if (runtime.paused || !current()) return;
         const health = runtime.health || await api.health();
@@ -1058,9 +1061,15 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
             await embedWorldInChat(world);
             return;
         }
-        if (watchedDetachedJobs.has(active.id)) return;
-        watchedDetachedJobs.add(active.id);
-        activeDetachedJobs.add(active.id);
+        if (active.reason === PINNED_BUILD_REASON) {
+            if (watchedPinnedBuilds.get(active.id) === epoch) return;
+            watchedPinnedBuilds.set(active.id, epoch);
+            pinnedWatchId = active.id;
+        } else {
+            if (watchedDetachedJobs.has(active.id)) return;
+            watchedDetachedJobs.add(active.id);
+            activeDetachedJobs.add(active.id);
+        }
         updateRuntime({
             status: active.status,
             lastValidation: 'Reconnected to a detached CM extraction running in SillyTavern.',
@@ -1080,10 +1089,13 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
         if (!current()) return;
         if (runtime.paused && isRuntimeCancellation(error)) {
             updateRuntime({ status: 'paused', progress: null, lastError: '', lastValidation: runtime.retryStatus || 'Processing paused safely.' });
+        } else if (pinnedWatchId && isRuntimeCancellation(error)) {
+            updateRuntime({ status: 'idle', progress: null, lastError: '', lastValidation: 'Background build stopped. Saved memory is kept.' });
         } else {
             updateRuntime({ status: 'error', progress: null, lastError: error.message, lastValidation: `Detached CM extraction failed: ${error.message}` });
         }
     } finally {
+        if (pinnedWatchId && watchedPinnedBuilds.get(pinnedWatchId) === epoch) watchedPinnedBuilds.delete(pinnedWatchId);
         for (const id of [...watchedDetachedJobs]) {
             try {
                 const { job } = await api.getExtractionJob(id);
@@ -1098,17 +1110,18 @@ async function reconnectDetachedExtraction(worldId, chatKey) {
     }
 }
 
-async function processDetachedRange(job, chunks, currentWorld) {
+async function processDetachedRange(job, chunks, currentWorld, { submitOnly = false, checkScope = () => {}, validateSubmission = () => {} } = {}) {
     const epoch = runtime.generation;
     const assertCurrent = () => {
-        if (runtime.generation !== epoch || runtime.paused || getChatKey() !== job.chatKey) {
+        checkScope();
+        if (runtime.generation !== epoch || (!submitOnly && runtime.paused) || getChatKey() !== job.chatKey) {
             throw Object.assign(new Error('Processing stopped.'), { code: RUNTIME_CANCELLED_CODE });
         }
     };
     const health = runtime.health || await api.health();
     assertCurrent();
     updateRuntime({ health });
-    if (!health?.detachedJobs || getSettings().reviewBeforeCommit || chunks.length > MAX_DETACHED_BUILD_CHUNKS) return null;
+    if (!health?.detachedJobs || getSettings().reviewBeforeCommit || (!submitOnly && chunks.length > MAX_DETACHED_BUILD_CHUNKS)) return null;
     const plan = prepareDetachedHierarchyPlan();
     if (remainingDetachedBytes(plan) < 0) return null;
     const hierarchy = await prepareDetachedPrefills(plan, getSettings().arcProfileId || getSettings().memoryProfileId);
@@ -1117,28 +1130,39 @@ async function processDetachedRange(job, chunks, currentWorld) {
     const tasks = [];
     let remaining = remainingDetachedBytes(hierarchy) - 1024;
     if (remaining < 0) return null;
+    let submittedMessages = 0;
     for (const chunk of chunks) {
+        if (submitOnly && tasks.length === 1000) break;
         const task = prepareDetachedTask(chunk.messages, currentWorld, { remaining });
-        if (!task) return null;
+        if (!task) {
+            if (submitOnly && tasks.length) break;
+            return null;
+        }
         const prepared = await prepareDetachedPrefills({ ...task, inputTokens: chunk.tokens }, getSettings().memoryProfileId);
         assertCurrent();
         remaining = remainingDetachedBytes(prepared, remaining - 1);
-        if (remaining < 0) return null;
+        if (remaining < 0) {
+            if (submitOnly && tasks.length) break;
+            return null;
+        }
         tasks.push(prepared);
+        submittedMessages += chunk.messages.length;
     }
+    const partial = submitOnly && tasks.length < chunks.length;
+    validateSubmission();
     const submission = {
         requestId: randomUuid(),
         requestIdleTimeoutMs: Math.max(1, Number(getSettings().requestIdleTimeoutSeconds) || 600) * 1000,
         worldId: job.worldId,
         chatKey: job.chatKey,
         reason: job.reason,
-        allowStateUpdates: job.allowStateUpdates,
+        allowStateUpdates: job.allowStateUpdates && !partial,
         tasks,
         hierarchy,
     };
     const controller = new AbortController();
     const unsubscribe = onRuntimeChange(state => {
-        if (state.generation !== epoch || state.paused || getChatKey() !== job.chatKey) {
+        if (state.generation !== epoch || (!submitOnly && state.paused) || getChatKey() !== job.chatKey) {
             controller.abort(Object.assign(new Error('Processing stopped.'), { code: RUNTIME_CANCELLED_CODE }));
         }
     });
@@ -1148,7 +1172,7 @@ async function processDetachedRange(job, chunks, currentWorld) {
         // the existing job even if it finished before the acknowledgement.
         started = await retryConnection(() => api.startExtractionJob(submission), {
             signal: controller.signal,
-            onRetry: (_error, delay) => updateRuntime({ status: 'reconnecting',
+            onRetry: submitOnly ? undefined : (_error, delay) => updateRuntime({ status: 'reconnecting',
                 lastValidation: `Connection interrupted; reconnecting to the same memory submission in ${Math.ceil(delay / 1000)}s.` }),
         });
     } finally { unsubscribe(); }
@@ -1156,13 +1180,18 @@ async function processDetachedRange(job, chunks, currentWorld) {
     // prompts (including unused split variants) while polling it.
     tasks.length = 0;
     submission.hierarchy = null;
+    if (submitOnly) {
+        // Do not attach the server job to this tab's queue or Stop handler.
+        if (runtime.generation === epoch && getChatKey() === job.chatKey) void reconnectDetachedExtraction(job.worldId, job.chatKey);
+        return { ...started, submittedMessages, partial };
+    }
     updateRuntime({
         status: started.existing ? 'processing' : 'queued',
         lastValidation: started.existing
             ? 'Reconnected to the detached CM build already running in SillyTavern.'
             : 'Detached CM build accepted by SillyTavern; it will continue if this tab closes.',
     });
-    activeDetachedJobs.add(started.job.id);
+    if (started.job.reason !== PINNED_BUILD_REASON) activeDetachedJobs.add(started.job.id);
     try {
         const completed = await waitForDetachedJob(started.job.id, job.worldId, epoch);
         const world = (await api.getWorld(job.worldId)).world;
@@ -1185,6 +1214,53 @@ async function processDetachedRange(job, chunks, currentWorld) {
     } finally {
         activeDetachedJobs.delete(started.job.id);
     }
+}
+
+export async function startPinnedBuild(chatKey, worldId, epoch) {
+    const checkScope = () => {
+        if (getChatKey() !== chatKey || getBoundWorldId() !== worldId || runtime.generation !== epoch
+            || !getSettings().enabled || getSettings().reviewBeforeCommit) {
+            throw new Error('The chat or build settings changed before submission. No new work was started.');
+        }
+    };
+    checkScope();
+    if (runtime.processing || runtime.queue.length) throw new Error('Wait for this tab’s current memory operation to finish before starting a background build.');
+    const { jobs } = await api.listExtractionJobs({ worldId, chatKey });
+    checkScope();
+    const active = jobs.find(isRunningBuild);
+    if (active) return { job: active, existing: true };
+    const { world } = await api.getWorld(worldId);
+    checkScope();
+    const source = collectMemoryEligibleMessages(getContext().chat || []);
+    if (getBranchRepairStatus(world, source).detected || digestStabilityRepairFrom(source, world.extractions, chatKey) !== null) {
+        throw new Error('This chat has changed history. Run the regular Build to repair it before starting a background build.');
+    }
+    const settings = getSettings();
+    const size = resolveDigestGroupSize(settings.extractionBatchMessages);
+    const coverage = getProcessingCoverage(world, source);
+    const messages = completeDigestMessages(coverage.extractableMessages, size)
+        .map(message => ({ ...message, fingerprint: fingerprintMessage(message) }));
+    if (!messages.length) return { empty: true };
+    const chunks = await chunkMessages(messages, resolveExtractionChunk(settings.extractionChunkTokens, getContext().maxContext), size);
+    checkScope();
+    if (runtime.processing || runtime.queue.length) throw new Error('Another memory operation started while preparing this build. Try again when it finishes.');
+    // Edits and new messages can arrive during token measurement or prefill.
+    // Never submit a snapshot whose planned source no longer matches the chat.
+    const expected = new Map(messages.map(message => [message.index, message.fingerprint]));
+    const assertSnapshot = () => {
+        checkScope();
+        if (runtime.processing || runtime.queue.length) throw new Error('Another memory operation started while preparing this build.');
+        const current = collectMemoryEligibleMessages(getContext().chat || []);
+        if (partitionDigestStabilityBuffer(current).extractable.filter(message =>
+            expected.get(message.index) === fingerprintMessage(message)).length !== expected.size) {
+            throw new Error('The chat changed while preparing this build. Start it again to use the updated messages.');
+        }
+    };
+    const result = await processDetachedRange({ worldId, chatKey, reason: PINNED_BUILD_REASON,
+        allowStateUpdates: messages.at(-1).index >= coverage.latestCompleteExtractableIndex }, chunks, world,
+        { submitOnly: true, checkScope, validateSubmission: assertSnapshot });
+    if (!result) throw new Error('This build could not fit a server request. Use the regular Build for this range.');
+    return result;
 }
 
 let recheckSession = null;

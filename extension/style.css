@@ -90,3 +90,35 @@
     .continuity-review-dialog .popup-controls .menu_button { flex:1 1 calc(50% - 6px); min-width:130px; }
     .continuity-review-dialog .continuity-review-save { order:10; flex-basis:100% !important; }
 }
+.continuity-pinned-builds {
+    align-self: center;
+    flex: 0 0 auto;
+}
+
+.continuity-pinned-builds > summary {
+    cursor: pointer;
+    white-space: nowrap;
+    font-size: 0.8em;
+    padding: 0.25em;
+}
+
+.continuity-pinned-panel {
+    position: fixed;
+    inset-block-start: var(--topBarBlockSize, 3rem);
+    inset-inline-end: 0.5rem;
+    z-index: 3000;
+    width: min(24rem, calc(100vw - 1rem));
+    box-sizing: border-box;
+    max-height: 65dvh;
+    overflow: auto;
+    padding: 0.65rem;
+    border: 1px solid var(--SmartThemeBorderColor, #777);
+    border-radius: 0.45rem;
+    background: var(--SmartThemeBlurTintColor, #222);
+    backdrop-filter: blur(16px);
+    color: var(--SmartThemeBodyColor, white);
+    overflow-wrap: anywhere;
+}
+
+.continuity-pinned-panel small { display: block; margin-block: 0.25em; }
+.continuity-pinned-row { padding-block: 0.35em; border-top: 1px solid var(--SmartThemeBorderColor, #777); }
