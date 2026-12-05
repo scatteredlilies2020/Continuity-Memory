@@ -570,14 +570,17 @@ function waitForGenerationEmbeddingCoverage(world, work, signal) {
     });
 }
 
+// Runs only after a lookup reported the index below its coverage requirement.
+// Each silent return leaves a state where the next lookup cannot report that
+// again; otherwise the interceptor would repeat the lookup without end.
 export async function ensureGenerationEmbeddingIndex(world, { signal } = {}) {
-    if (memoryBuildHolds || runtime.paused || detachedMemoryBuildActive(world)
+    if (memoryBuildHolds || detachedMemoryBuildActive(world)
         || getSettings().retrievalMode !== 'embedding-hybrid' || !shouldWaitForEmbeddingIndex(world)) return;
     const buildEpoch = memoryBuildEpoch;
     await prepareProvider(world, signal);
     while (true) {
         signal?.throwIfAborted();
-        if (runtime.paused || buildEpoch !== memoryBuildEpoch || detachedMemoryBuildActive(world)
+        if (buildEpoch !== memoryBuildEpoch || detachedMemoryBuildActive(world)
             || getSettings().retrievalMode !== 'embedding-hybrid') return;
         if (generationEmbeddingCoverageReady(world)) return;
         if (indexingControl !== 'running') {
@@ -586,6 +589,11 @@ export async function ensureGenerationEmbeddingIndex(world, { signal } = {}) {
         const active = activeWorldSyncs.get(world.id);
         if (!active && !getSettings().embeddingAutoSync) {
             throw asRoleplayBlockingError(new Error('The embedding index is incomplete and automatic indexing is off. Build the index before retrying this reply.'));
+        }
+        // CM Stop also drains the index build and suspends its automatic sync.
+        // With no build left to adopt, waiting could never end.
+        if (!active && runtime.paused) {
+            throw asRoleplayBlockingError(new Error('Memory processing is paused or stopped, so the embedding index cannot finish. Resume it or continue the index before retrying this reply.'));
         }
         try {
             // Adopt a running build rather than queueing another insert or
@@ -600,11 +608,9 @@ export async function ensureGenerationEmbeddingIndex(world, { signal } = {}) {
 
 export async function queryEmbeddingMemory(world, messages, { signal, deadline, onDispatch } = {}) {
     checkRetrievalDeadline(signal, deadline);
-    if (memoryBuildHolds || detachedMemoryBuildActive(world)) return new Map();
     // Early replies use local recall without contacting the vector provider.
     // The independent background timer can start as soon as records are saved.
     if (!shouldWaitForEmbeddingIndex(world)) return new Map();
-    const buildEpoch = memoryBuildEpoch;
     const settings = getSettings();
     const provider = await prepareProvider(world, signal);
     checkRetrievalDeadline(signal, deadline);
@@ -613,13 +619,15 @@ export async function queryEmbeddingMemory(world, messages, { signal, deadline, 
         ? { status: 'ready' }
         : await inspectEmbeddingIndex(world, { signal });
     checkRetrievalDeadline(signal, deadline);
-    if (buildEpoch !== memoryBuildEpoch || detachedMemoryBuildActive(world)) return new Map();
     const indexed = Number(index.indexed ?? index.existing ?? 0);
     const total = Number(index.total ?? 0);
     if (index.status === 'empty' && total === 0) return new Map();
     const completeIndex = index.status === 'ready' && indexed === total;
     if (!completeIndex && !embeddingCoverageReady(indexed, total)) {
-        if (memoryBuildHolds || !shouldWaitForEmbeddingIndex(world)) return new Map();
+        // Digest and Chronicle pause vector writes, never lookups: an index that
+        // already covers its requirement keeps serving replies while they run.
+        // Below it they cannot close the gap for this reply, so it does not wait.
+        if (memoryBuildHolds || detachedMemoryBuildActive(world) || !shouldWaitForEmbeddingIndex(world)) return new Map();
         if (index.status === 'incomplete' && settings.embeddingAutoSync && indexingControl === 'running') {
             scheduleEmbeddingIndexSync(world);
         }

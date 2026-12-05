@@ -17,7 +17,7 @@ import { injectionScope, latestAvailableWorld, prepareInjectionSnapshot, readyIn
 import { getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { resolveDeletedChatBinding, resolveRenamedChatBinding } from './chat-ownership.js?v=0.15.0-testing.30';
 import { collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
-import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1';
+import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1';
 import { previewRetrieval } from './retrieval-preview.js?pending-recovery=1';
 import { isTransientApiError } from './errors.js?network-retry=1';
 import { asRoleplayBlockingError, isRoleplayBlockingError, roleplaySourceMessages, shouldGateRoleplayGeneration, sourceMutationPolicy } from './generation-policy.js?v=0.15.0-testing.30&output-recovery=1';
@@ -264,6 +264,7 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
         }
         let retrieval = null;
         let retrievalRetries = 0;
+        let indexStalls = 0;
         while (world) {
             const retrievalRevision = world.revision;
             retrieval = await timeGenerationStep(`CM: ${settings.retrievalMode} lookup`, () => resolveRetrievalAssist({
@@ -272,6 +273,7 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
             }), timing);
             controller.signal.throwIfAborted();
             if (retrieval.assist.code === 'CONTINUITY_EMBEDDING_INDEX_NOT_READY') {
+                const before = runtime.embeddingIndex;
                 showCatchUp('Reply waiting for at least 90% of the selected embedding index to be ready.');
                 try {
                     await timeGenerationStep('CM: embedding index catch-up',
@@ -279,6 +281,13 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
                 } catch (error) {
                     if (controller.signal.aborted) throw error;
                     throw asRoleplayBlockingError(error, 'Embedding catch-up failed;');
+                }
+                // Like memory catch-up, an index that did not grow must cancel
+                // the reply instead of being checked again without end.
+                const after = runtime.embeddingIndex;
+                indexStalls = after?.indexed === before?.indexed && after?.total === before?.total ? indexStalls + 1 : 0;
+                if (indexStalls >= 3) {
+                    throw asRoleplayBlockingError(new Error('Embedding catch-up made no progress. The reply was cancelled; completed vectors were preserved.'));
                 }
                 world = currentWorld();
                 continue;

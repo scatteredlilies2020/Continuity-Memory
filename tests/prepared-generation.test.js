@@ -448,6 +448,22 @@ test('failed index catch-up cancels the reply rather than silently switching to 
     assert.match(fixture.context.runtime.lastError, /index provider failed/);
 });
 
+test('an index that cannot make progress cancels the reply instead of being rechecked without end', async () => {
+    const fixture = interceptorFixture(null, chat, { lookup: async () => {
+        throw Object.assign(new Error('index incomplete'), { code: 'CONTINUITY_EMBEDDING_INDEX_NOT_READY' });
+    } });
+    // A gate that returns without growing the index, as stopped memory processing once did.
+    let gates = 0;
+    fixture.context.ensureGenerationEmbeddingIndex = async () => { gates++; };
+    const aborted = [];
+    await fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
+    assert.deepEqual(aborted, [true]);
+    assert.equal(gates, 3, 'the index must not be rechecked without end');
+    assert.equal(fixture.lookups.length, 3);
+    assert.deepEqual(fixture.applied, []);
+    assert.match(fixture.context.runtime.lastError, /made no progress/);
+});
+
 test('deleting then immediately generating repairs before retrieval even with a small backlog', async () => {
     const fixture = interceptorFixture(null, chat);
     fixture.context.divergenceRepairRequested = true;

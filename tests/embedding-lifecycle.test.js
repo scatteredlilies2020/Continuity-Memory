@@ -503,6 +503,90 @@ test('a vector request queued behind a browser lock cannot index a pre-Build sna
     assert.equal(calls, 0);
 });
 
+test('an index that meets its coverage keeps serving replies while a memory build pauses vector writes', async () => {
+    // Build Memory holds indexing in this tab; a Build Lock job runs detached.
+    for (const [begin, end] of [
+        [h => h.api.holdEmbeddingIndexingForMemoryBuild(), hold => hold.release()],
+        [h => { h.runtime.memoryJob = { worldId: h.runtime.world.id, status: 'processing' }; }, () => {}],
+    ]) {
+        const saved = new Set(buildEmbeddingDocuments(world()).map(item => item.hash));
+        const calls = [];
+        const h = harness(async url => {
+            const route = url.split('/').pop();
+            calls.push(route);
+            if (route === 'list') return json([...saved]);
+            if (route === 'query') return json({ metadata: [...saved].slice(0, 5).map(hash => ({ hash })) });
+            assert.fail(`Unexpected ${route}`);
+        });
+        const memory = world();
+        await h.api.ensureEmbeddingIndex(memory);
+        calls.length = 0;
+        const hold = begin(h);
+        try {
+            // Digest saved a chunk: nine new records leave 85 of 94 indexed.
+            const grown = { ...memory, revision: 2, facts: [...memory.facts,
+                ...Array.from({ length: 9 }, (_, i) => ({ id: `relic-${i}`, subject: `Actor ${i}`, predicate: 'holds', value: `Relic ${i}` }))] };
+            for (const current of [memory, grown]) {
+                assert.equal((await h.api.queryEmbeddingMemory(current, [{ mes: 'What do I own?' }])).size, 5, 'a reply must read the stored vectors during the build');
+                await h.api.ensureGenerationEmbeddingIndex(current);
+            }
+            // One more record drops coverage below 90%. The build holds vector
+            // writes, so the reply uses local recall without waiting or failing.
+            const short = { ...grown, revision: 3, facts: [...grown.facts, { id: 'relic-9', subject: 'Actor 9', predicate: 'holds', value: 'Relic 9' }] };
+            assert.equal((await h.api.queryEmbeddingMemory(short, [{ mes: 'What do I own?' }])).size, 0);
+            await h.api.ensureGenerationEmbeddingIndex(short);
+            assert.equal(calls.includes('insert'), false, 'a reply must not resume vector writes');
+        } finally { end(hold); }
+    }
+});
+
+test('CM Stop with an incomplete index cancels the reply instead of rechecking the index without end', async () => {
+    const documents = buildEmbeddingDocuments(world());
+    const saved = new Set(documents.slice(0, 40).map(item => item.hash));
+    const calls = [];
+    const { api, runtime } = harness(async url => {
+        const route = url.split('/').pop();
+        calls.push(route);
+        if (route === 'list') return json([...saved]);
+        if (route === 'query') return json({ metadata: [...saved].slice(0, 5).map(hash => ({ hash })) });
+        assert.fail(`Unexpected ${route}`);
+    });
+    const memory = world();
+    runtime.paused = true;
+    await assert.rejects(api.queryEmbeddingMemory(memory, [{ mes: 'Continue' }]), { code: 'CONTINUITY_EMBEDDING_INDEX_NOT_READY' });
+    await assert.rejects(api.ensureGenerationEmbeddingIndex(memory),
+        error => isRoleplayBlockingError(error) && /Memory processing is paused or stopped/.test(error.message));
+    assert.equal(calls.filter(route => route === 'list').length, 1, 'the reply must not check the index again');
+    // Once the index meets its coverage, stopped memory processing no longer matters.
+    for (const item of documents) saved.add(item.hash);
+    assert.equal((await api.queryEmbeddingMemory(memory, [{ mes: 'Continue' }])).size, 5);
+    await api.ensureGenerationEmbeddingIndex(memory);
+    assert.equal(calls.includes('insert'), false);
+});
+
+test('a reply still waits for an index build that was continued while memory processing is stopped', async () => {
+    const started = deferred(), release = deferred();
+    const saved = new Set();
+    const { api, runtime } = harness(async (url, options) => {
+        if (url.endsWith('/list')) return json([...saved]);
+        started.resolve();
+        await release.promise;
+        for (const item of JSON.parse(options.body).items) saved.add(item.hash);
+        return json({ ok: true });
+    });
+    const memory = world();
+    runtime.paused = true;
+    const building = api.ensureEmbeddingIndex(memory);
+    await started.promise;
+    let ready = false;
+    const gate = api.ensureGenerationEmbeddingIndex(memory).then(() => { ready = true; });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(ready, false, 'the reply must wait for the continued build');
+    release.resolve();
+    await Promise.all([building, gate]);
+    assert.equal(saved.size, 85);
+});
+
 test('a reply lookup wakes a partial build and returns local fallback immediately', async () => {
     const memory = world();
     const saved = new Set(buildEmbeddingDocuments(memory).slice(0, 40).map(item => item.hash));
