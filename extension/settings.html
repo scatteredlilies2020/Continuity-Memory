@@ -56,6 +56,8 @@
                 </details>
                 <details>
                     <summary>Transfer memory</summary>
+                    <label class="checkbox_label"><input id="continuity_continuation_recap" type="checkbox"><span>Include a recap and verbatim recent dialogue</span></label>
+                    <small>Optional for Continue in new chat. Summarizes saved story context and copies the full configured raw chat tail plus unprocessed messages as written. The recap and dialogue are added together as the first user message, after any greeting, without generating a reply. The exported file contains this dialogue.</small>
                     <div class="continuity-button-row">
                         <button id="continuity_export" class="menu_button"><i class="fa-solid fa-file-export"></i> Export memory</button>
                         <label class="menu_button continuity-file-label"><i class="fa-solid fa-file-import"></i> Import memory<input id="continuity_import" type="file" accept="application/json,.json"></label>

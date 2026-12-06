@@ -51,6 +51,20 @@ test('cached reduction preserves edited source and the protected recent tail', a
     assert.deepEqual(core.map(message => message.index), [0, 8, 9, 10, 11]);
 });
 
+test('continuation export selects the same unsqueezed tail as replies in turns and tokens modes', async () => {
+    for (const [rawTailMode, rawTailValue, expected] of [['turns', 5, 2], ['tokens', 4500, 8]]) {
+        const { context, chat } = fixture();
+        context.getSettings = () => ({ enabled: true, contextReductionEnabled: true, rawTailMode, rawTailValue });
+        context.getTokenCountAsync = async () => 1000;
+        const source = chat.map((message, index) => ({ index, text: message.mes, name: message.name }));
+        const core = chat.map((message, index) => ({ ...message, index }));
+        const result = await context.reduceChatContext(core, 60000, null, 'normal');
+        assert.equal(result.rawTailRange.from, expected);
+        assert.equal(await context.continuationRawTailStart(source, 'chat-a', 60000), expected);
+        assert.equal(core.at(-1).index, chat.length - 1);
+    }
+});
+
 test('a cold memory binding leaves all history intact without loading storage', async () => {
     const { context, chat, requests } = fixture({ loaded: false });
     const core = chat.map((message, index) => ({ ...message, index }));

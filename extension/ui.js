@@ -1,7 +1,7 @@
 import { LEGACY_DIGEST_RESCAN_MESSAGE } from './legacy-support.js';
 import { chronicleContextShare, chronicleTokenTarget, renderChronicleFrontier } from './chronicle.js';
 import { createChronicleTokenMeter, formatChronicleTokenStatus } from './chronicle-token-meter.js';
-import { characters, getRequestHeaders, saveChatConditional, this_chid } from '/script.js';
+import { characters, getMaxContextSize, getRequestHeaders, saveChatConditional, this_chid } from '/script.js';
 import { getContext } from '/scripts/st-context.js';
 import { getTokenCountAsync, getTokenizerModel } from '/scripts/tokenizers.js';
 import { ConnectionManagerRequestService } from '/scripts/extensions/shared.js';
@@ -9,7 +9,7 @@ import { SECRET_KEYS, secret_state, writeSecret } from '/scripts/secrets.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup } from '/scripts/popup.js';
 import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1';
 import { bindStorageConversionControls } from './storage-conversion-ui.js';
-import { buildNextChronicle, commitMemoryCorrection, continueQueue, eraseAllMemory, getLatestDigestUndoStatus, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maybeAutoExtract, repairDivergedBranch, repairTailRollback, restartHierarchyFromDigest, restartDigestFromScratch, reviewMemoryCorrection, testExtractor, undoLatestDigest } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
+import { buildNextChronicle, generateContinuationRecap, commitMemoryCorrection, continueQueue, eraseAllMemory, getLatestDigestUndoStatus, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maybeAutoExtract, repairDivergedBranch, repairTailRollback, restartHierarchyFromDigest, restartDigestFromScratch, reviewMemoryCorrection, testExtractor, undoLatestDigest } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1';
 import { freshResetResiduals, worldCounts } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2';
 import { clearPortableSnapshot, embedWorldInChat, getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { buildMemoryPrompt } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1';
@@ -19,14 +19,16 @@ import { sanitizeChatExport } from './chat-sanitizer.js';
 import { MEMORY_VIEW_CATEGORIES, memoryViewerPage } from './memory-viewer.js?historical-recall=1';
 import { describeMemoryEdit } from './memory-edit.js?historical-recall=1';
 import { createMemoryEditForm } from './memory-edit-form.js';
-import { commitManualMemoryEdit } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
+import { commitManualMemoryEdit } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1';
 import { formatCorrectionPreview } from './memory-correction.js?historical-recall=1';
 import { digestRepairInstruction } from './digest-repair.js';
 import { formatRecheckPreview } from './continuity-recheck.js';
-import { reviewContinuityAlignment, commitContinuityAlignment, undoContinuityAlignment } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
+import { reviewContinuityAlignment, commitContinuityAlignment, undoContinuityAlignment } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1';
 import { resolveCorrectionResponseTokens } from './correction-policy.js?pending-recovery=1';
 import { normalizeExtractionOutputTokens } from './memory-response-policy.js?pending-recovery=1';
-import { createContinuationPackage, prepareContinuationWorld } from './continuation-handoff.js?historical-recall=1';
+import { createContinuationPackage, prepareContinuationWorld } from './continuation-handoff.js?historical-recall=1&recap=1&raw-tail=1&verbatim=1';
+import { canAddContinuationRecap, continuationRecapPrompt, CONTINUATION_RECAP_SYSTEM, createContinuationRecapMessage, selectContinuationDialogue, validateContinuationDialogue, validateContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1';
+import { continuationRawTailStart } from './context-reducer.js?belief-wording=4&prepared-recall=1&pending-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&raw-tail=1';
 import { approveExtractionReview, regenerateExtractionReview, revertExtractionReviewDraft, selectExtractionReviewCandidate, updateExtractionReviewDraft } from './extraction-review.js';
 import { alignWorldToChat, collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
 import { isWorldBoundToOtherConversation, rankSuperiorSyncedWorlds, resolveMissingWorldBinding } from './chat-ownership.js?v=0.15.0-testing.30&device-alias=1';
@@ -1939,11 +1941,41 @@ function downloadJson(value, filename) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-async function exportContinuationArc() {
-    if (!runtime.world) throw new Error('Open a chat and prepare its memory first.');
-    verifySnapshotAlignment(runtime.world, 'create a continuation arc');
-    const value = createContinuationPackage(runtime.world);
-    downloadJson(value, `continuity-continuation-${runtime.world.id}.json`);
+async function exportContinuationArc(includeRecap) {
+    const world = runtime.world;
+    const chatKey = getChatKey();
+    if (!world) throw new Error('Open a chat and prepare its memory first.');
+    verifySnapshotAlignment(world, 'create a continuation arc');
+    const revision = world.revision;
+    let recap, dialogue;
+    if (includeRecap) {
+        const messages = () => {
+            const chat = getContext().chat || [];
+            return collectFingerprintMessages(chat).map(message => ({ ...message, rawText: String(chat[message.index].mes) }));
+        };
+        const source = messages();
+        toast('info', 'Preparing the continuation recap…');
+        const rawTailStart = await continuationRawTailStart(source, chatKey, getMaxContextSize());
+        dialogue = selectContinuationDialogue(world, chatKey, source, rawTailStart);
+        const transcriptIdentity = JSON.stringify(dialogue);
+        const prompt = continuationRecapPrompt(world, chatKey, dialogue);
+        const assertSource = () => {
+            if (getChatKey() !== chatKey || runtime.world?.id !== world.id) {
+                throw new Error('The source chat changed while preparing the recap. Return to it and try again.');
+            }
+            verifySnapshotAlignment(runtime.world, 'create a continuation arc');
+            const current = selectContinuationDialogue(runtime.world, chatKey, messages(), rawTailStart);
+            if (revision !== runtime.world.revision || transcriptIdentity !== JSON.stringify(current)
+                || prompt !== continuationRecapPrompt(runtime.world, chatKey, current)) {
+                throw new Error('The chat or its memory changed while preparing the recap. Export again for the latest context.');
+            }
+        };
+        assertSource();
+        recap = await generateContinuationRecap(prompt, CONTINUATION_RECAP_SYSTEM);
+        assertSource();
+    }
+    const value = createContinuationPackage(runtime.world, undefined, recap, dialogue);
+    downloadJson(value, `continuity-continuation-${world.id}.json`);
     return value;
 }
 
@@ -1986,9 +2018,22 @@ async function importWorld(file) {
 async function startContinuationArc(file) {
     const chatKey = getChatKey();
     if (!chatKey) throw new Error('Open the destination chat before starting a continuation arc.');
+    const destinationWorldId = getBoundWorldId();
     if (runtime.processing || runtime.queue.length || runtime.storyProcessing) throw new Error('Stop or finish current memory processing first.');
     const parsed = JSON.parse(await file.text());
-    if (parsed?.source?.worldId && parsed.source.worldId === getBoundWorldId()) {
+    const recap = parsed?.recap === undefined ? '' : validateContinuationRecap(parsed.recap);
+    const dialogue = parsed?.recentDialogue === undefined ? [] : validateContinuationDialogue(parsed.recentDialogue);
+    if (dialogue.length && !recap) throw new Error('This continuation file contains recent dialogue but is missing its recap.');
+    const assertDestination = () => {
+        if (getChatKey() !== chatKey || getBoundWorldId() !== destinationWorldId) {
+            throw new Error('The destination chat changed. Open the intended chat and select the file again.');
+        }
+        if (recap && !canAddContinuationRecap(getContext().chat || [])) {
+            throw new Error('This continuation includes a recap. Open a fresh chat with no messages other than its greeting.');
+        }
+    };
+    assertDestination();
+    if (parsed?.source?.worldId && parsed.source.worldId === destinationWorldId) {
         throw new Error('This is still the source chat. Open or create the new destination chat, then select Start continuation arc there.');
     }
     const prepared = prepareContinuationWorld(parsed, { chatKey });
@@ -1999,7 +2044,9 @@ async function startContinuationArc(file) {
     const warning = getBoundWorldId()
         ? '\n\nThis destination chat already has Continuity memory. Starting the arc will replace that destination memory after importing the continuation.'
         : '';
-    if (!window.confirm(`Start a new continuation arc from “${prepared.continuation.originName}”?\n\n${inherited} structured record(s), plus its Recursive Chronicle, will be inherited. Old source messages will not be treated as messages in this new chat.${warning}`)) return null;
+    const recapNotice = recap
+        ? `\n\nThe generated recap${dialogue.length ? ` and ${dialogue.length} verbatim source message(s)` : ''} will be added together as the first user message without generating a reply.` : '';
+    if (!window.confirm(`Start a new continuation arc from “${prepared.continuation.originName}”?\n\n${inherited} structured record(s), plus its Recursive Chronicle, will be inherited. Old source messages will not be replayed as separate turns.${recapNotice}${warning}`)) return null;
 
     const previousWorldId = getBoundWorldId();
     const previousAttached = previousWorldId && runtime.world?.id === previousWorldId && Boolean(runtime.world?.continuation);
@@ -2008,9 +2055,18 @@ async function startContinuationArc(file) {
     // The arc is this chat's own memory, never the source chat's: ask for a
     // copy explicitly instead of importing under the source memory's ID.
     const response = await api.importWorld({ ...prepared, id: '' });
+    assertDestination();
     bindCurrentChat(response.world.id);
+    const context = getContext();
+    if (recap) {
+        const message = createContinuationRecapMessage(recap, context.name1, undefined, dialogue);
+        context.chat.push(message);
+        if (context.chatMetadata) context.chatMetadata.tainted = true;
+        context.addOneMessage(message);
+    }
     updateRuntime({ world: response.world, importAlignment: { code: 'continuation-baseline', matched: 0, pending: (getContext().chat || []).length } });
-    await embedWorldInChat(response.world, { force: true });
+    const embedded = await embedWorldInChat(response.world, { force: true });
+    if (recap && !embedded && getChatKey() === chatKey) await saveChatConditional();
     if (previousWorldId && previousWorldId !== response.world.id && !previousAttached && !previousSharedElsewhere) {
         try { await purgeEmbeddingIndex(previousWorldId); }
         catch (error) { console.warn('[Continuity] Could not remove the replaced destination memory’s derived embedding index.', error); }
@@ -2018,7 +2074,7 @@ async function startContinuationArc(file) {
         markWorldDeleted(previousWorldId);
     }
     await refreshWorlds();
-    toast('success', `Started a continuation arc from “${prepared.continuation.originName}”. New chat messages remain pending for normal extraction.`);
+    toast('success', `Started a continuation arc from “${prepared.continuation.originName}”. ${dialogue.length ? 'Recap and verbatim dialogue added.' : recap ? 'Recap added to the chat.' : 'New chat messages remain pending for normal extraction.'}`);
     return response.world;
 }
 
@@ -2823,12 +2879,22 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
             .catch(error => toast('error', error.message));
         this.value = '';
     });
-    $('#continuity_export_continuation').on('click', () => exportContinuationArc().then(() => toast('success', 'Continuation-arc file downloaded. Open the destination chat and select Start continuation arc.')).catch(error => toast('error', error.message)));
+    $('#continuity_export_continuation').on('click', function () {
+        this.disabled = true;
+        exportContinuationArc($('#continuity_continuation_recap').prop('checked'))
+            .then(() => toast('success', 'Continuation-arc file downloaded. Open the destination chat and select Start continuation arc.'))
+            .catch(error => toast('error', error.message))
+            .finally(() => { this.disabled = false; });
+    });
     $('#continuity_import_continuation').on('change', function () {
         const file = this.files?.[0];
-        if (file) startContinuationArc(file)
-            .then(world => { if (world) scheduleMemoryMaintenance?.(); })
-            .catch(error => toast('error', error.message));
+        if (file) {
+            this.disabled = true;
+            startContinuationArc(file)
+                .then(world => { if (world) scheduleMemoryMaintenance?.(); })
+                .catch(error => toast('error', error.message))
+                .finally(() => { this.disabled = false; });
+        }
         this.value = '';
     });
     $('#continuity_clean_chat').on('change', function () { const file = this.files?.[0]; if (file) cleanChatExport(file).then(count => toast('success', `Downloaded a clean chat copy with ${count} embedded Continuity block(s) removed.`)).catch(error => toast('error', error.message)); this.value = ''; });

@@ -2,7 +2,7 @@ import { getTokenCountAsync } from '/scripts/tokenizers.js';
 import { getContext } from '/scripts/st-context.js';
 import { EXTRACTION_VERSION } from './coverage.js';
 import { promptManager } from '/scripts/openai.js';
-import { loadBoundWorld } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7';
+import { loadBoundWorld } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1';
 import { fingerprintMessage } from './message-digest.js?v=0.15.0-testing.30';
 import { runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { getBoundWorldId, getChatKey, getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
@@ -54,6 +54,32 @@ async function countMessage(identity) {
     return count;
 }
 
+function fitsRawTail(policy, messages, tokens, nextTokens) {
+    return messages < policy.maxMessages
+        && (messages < policy.minimumMessages || tokens + nextTokens <= policy.budget);
+}
+
+// Match the configured reply tail before the final room squeeze. This is
+// intentionally not based on the previous reply: it includes the newest swipe.
+export async function continuationRawTailStart(messages, chatKey, contextSize = getContext().maxContext) {
+    const settings = getSettings();
+    const size = Number(contextSize) || 50000;
+    const policy = settings.enabled && settings.contextReductionEnabled
+        ? tailPolicy(settings, size, fixedPromptTokensByChat.get(chatKey))
+        : { minimumMessages: 4, maxMessages: Infinity, budget: rawHistoryRoom(size) ?? rawHistoryInputSize(size) };
+    let start = Infinity;
+    let tokens = 0;
+    let count = 0;
+    for (let i = messages.length - 1; i >= 0 && count < policy.maxMessages; i--) {
+        const next = await countMessage(messages[i]);
+        if (!fitsRawTail(policy, count, tokens, next)) break;
+        start = messages[i].index;
+        tokens += next;
+        count++;
+    }
+    return start;
+}
+
 export async function reduceChatContext(coreChat, contextSize, _abort, type, { cachedOnly = false, memoryTokens = null, allowBlock = true } = {}) {
     const settings = getSettings();
     if (!canReduceContext(settings, coreChat, type)) {
@@ -93,8 +119,7 @@ export async function reduceChatContext(coreChat, contextSize, _abort, type, { c
         for (let cursor = comparable.length - 1; cursor >= 0; cursor--) {
             const item = comparable[cursor];
             const count = Math.max(1, Number(counts[cursor]) || 1);
-            if (tailMessages >= budgetInfo.maxMessages) break;
-            if (tailMessages >= budgetInfo.minimumMessages && tailTokens + count > budget) break;
+            if (!fitsRawTail(budgetInfo, tailMessages, tailTokens, count)) break;
             tailPositions.add(item.position);
             tailTokens += count;
             tailMessages++;

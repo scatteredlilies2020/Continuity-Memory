@@ -1,8 +1,9 @@
 import { retainSupportingHistory } from './supporting-memories.js?v=0.15.0-testing.30&historical-recall=1';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
+import { validateContinuationDialogue, validateContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1';
 
 export const CONTINUATION_PACKAGE_KIND = 'continuity-arc-handoff';
-export const CONTINUATION_PACKAGE_VERSION = 1;
+export const CONTINUATION_PACKAGE_VERSION = 2;
 
 const INHERITED_COLLECTIONS = Object.freeze([
     'entities', 'facts', 'states', 'relationships', 'events',
@@ -54,21 +55,27 @@ function remapRecord(record, chatKey) {
 }
 
 export function isContinuationPackage(value) {
+    const version = Number(value?.version);
     return Boolean(value
         && value.kind === CONTINUATION_PACKAGE_KIND
-        && Number(value.version) === CONTINUATION_PACKAGE_VERSION
+        && ((version === 1 && value.recentDialogue === undefined)
+            || (version === CONTINUATION_PACKAGE_VERSION && typeof value.recap === 'string' && Array.isArray(value.recentDialogue)))
         && value.world
         && typeof value.world === 'object'
         && !Array.isArray(value.world));
 }
 
-export function createContinuationPackage(world, exportedAt = new Date().toISOString()) {
+export function createContinuationPackage(world, exportedAt = new Date().toISOString(), recap, recentDialogue) {
     if (!world || typeof world !== 'object' || Array.isArray(world) || !world.id) {
         throw new Error('Open a valid Continuity memory before creating a continuation arc.');
     }
+    const hasDialogue = recentDialogue !== undefined;
+    if (hasDialogue && recap === undefined) throw new Error('Recent dialogue requires a continuation recap.');
     return {
         kind: CONTINUATION_PACKAGE_KIND,
-        version: CONTINUATION_PACKAGE_VERSION,
+        // Older builds can still open memory-only handoffs, but must not
+        // silently discard the transcript from a newer handoff.
+        version: hasDialogue ? CONTINUATION_PACKAGE_VERSION : 1,
         exportedAt,
         source: {
             worldId: clean(world.id),
@@ -77,6 +84,8 @@ export function createContinuationPackage(world, exportedAt = new Date().toISOSt
         },
         instructions: 'Open the destination chat, then choose Start continuation arc in Continuity Memory and select this file.',
         world: clone(world),
+        ...(recap === undefined ? {} : { recap: validateContinuationRecap(recap) }),
+        ...(hasDialogue ? { recentDialogue: validateContinuationDialogue(recentDialogue) } : {}),
     };
 }
 
@@ -116,7 +125,7 @@ export function prepareContinuationWorld(value, { chatKey, attachedAt = new Date
     world.name = clean(name, `${clean(source.name, 'Continuity Memory')} · Continuation`).slice(0, 120);
     world.revision = -1;
     world.continuation = {
-        version: CONTINUATION_PACKAGE_VERSION,
+        version: Number(value.version),
         originWorldId: clean(source.id),
         originName: clean(source.name, 'Continuity Memory'),
         exportedAt: clean(value.exportedAt),

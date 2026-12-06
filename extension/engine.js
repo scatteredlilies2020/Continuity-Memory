@@ -1488,6 +1488,15 @@ function formatChronicleNodes(nodes) {
     })).join('\n');
 }
 
+export async function generateContinuationRecap(prompt, systemPrompt) {
+    const settings = getSettings();
+    const profileId = settings.arcProfileId || settings.memoryProfileId;
+    const directKind = settings.arcProfileId === DIRECT_PROFILE_ID ? 'summary' : 'extraction';
+    const raw = await requestStructured(prompt, systemPrompt, null, 1000, profileId, directKind,
+        prompt, settings.summaryThinkingMode, true, false);
+    return normalizeChronicleProse(raw, 'Continuation recap').summary;
+}
+
 function chronicleProseSystem(settings) {
     const configured = settings.chronicleSystemPrompt ?? DEFAULT_CHRONICLE_SYSTEM_PROMPT;
     return `${buildChronicleProseSystemPrompt(configured)}\n\n${CHRONICLE_PROSE_SYSTEM}\n${CHRONICLE_PROSE_FORMAT} Where earlier instructions request separate fields, preserve their useful details within the narrative instead.`;
