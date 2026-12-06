@@ -8,6 +8,39 @@ import { pathToFileURL } from 'node:url';
  */
 const resolvedEmbeddingEndpoints = new Map();
 
+// The browser gives up on a vector request after 45 seconds. Without the same
+// bound, a connection that was accepted but never answered keeps the server
+// request waiting until the socket itself gives up, long after the browser has
+// moved on.
+export const EMBEDDING_REQUEST_TIMEOUT_MS = 45000;
+
+async function fetchWithin(host, url, options, name, timeoutMs) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, timeoutMs);
+    // A settled request must not keep a test process or a stopping server alive.
+    timer.unref?.();
+    const abandoned = new Promise((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+    });
+    try {
+        return await Promise.race([host.fetch(url, { ...options, signal: controller.signal }), abandoned]);
+    } catch (error) {
+        if (timedOut) {
+            throw Object.assign(
+                new Error(`${name}: Failed to get vector for text: timed out after ${Math.round(timeoutMs / 1000)} seconds (request abandoned)`),
+                { status: 504 },
+            );
+        }
+        throw error;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 export function connectionApiUrl(apiUrl, resource, { appendVersion = false } = {}) {
     const url = new URL(apiUrl);
     const base = url.pathname.replace(/\/+$/, '');
@@ -92,7 +125,8 @@ function preferKnownEndpoint(candidates, known) {
     return [candidates[index], ...candidates.slice(0, index), ...candidates.slice(index + 1)];
 }
 
-export async function getProxyBatchVector(texts, provider, directories, host) {
+export async function getProxyBatchVector(texts, provider, directories, host, { timeoutMs = EMBEDDING_REQUEST_TIMEOUT_MS } = {}) {
+    const bound = Number(timeoutMs) > 0 ? Number(timeoutMs) : EMBEDDING_REQUEST_TIMEOUT_MS;
     const headers = { 'Content-Type': 'application/json' };
     const source = provider.source || 'vllm';
     setConnectionHeaders(headers, { ...provider, source }, directories, host);
@@ -104,11 +138,11 @@ export async function getProxyBatchVector(texts, provider, directories, host) {
     /** @type {Error | undefined} */
     let lastError;
     for (const url of candidates) {
-        const response = await host.fetch(url, {
+        const response = await fetchWithin(host, url, {
             method: 'POST',
             headers,
             body: JSON.stringify({ input: texts, model: provider.model }),
-        });
+        }, name, bound);
         if (!response.ok) {
             lastError = new Error(`${name}: Failed to get vector for text: ${response.status} ${response.statusText} ${await response.text()}`);
             // Only a missing endpoint means the layout is wrong. Surface everything else as-is.

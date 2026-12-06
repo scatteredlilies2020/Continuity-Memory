@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getProxyBatchVector, proxyEmbeddingUrl, proxyEmbeddingUrls } from '../plugin/proxy-embeddings.js';
+import { EMBEDDING_REQUEST_TIMEOUT_MS, getProxyBatchVector, proxyEmbeddingUrl, proxyEmbeddingUrls } from '../plugin/proxy-embeddings.js';
 import { getModelCatalog } from '../plugin/model-discovery.js';
 import { hostEmbedTexts } from '../plugin/vector-store.js';
 
@@ -156,4 +156,44 @@ test('proxy embeddings reject malformed response data', async () => {
         setAdditionalHeadersByType() {},
         fetch: async () => ({ ok: true, json: async () => ({ error: 'invalid response' }) }),
     }), /API response was not an array/);
+});
+
+test('the provider request bound matches the browser’s 45-second vector request budget', () => {
+    assert.equal(EMBEDDING_REQUEST_TIMEOUT_MS, 45000);
+});
+
+test('each provider request is cancellable, and a request that answers within the bound is kept', async () => {
+    const signals = [];
+    const host = {
+        setAdditionalHeadersByType() {},
+        async fetch(url, options) {
+            assert.ok(options.signal instanceof AbortSignal);
+            signals.push(options.signal);
+            await new Promise(resolve => setTimeout(resolve, 25));
+            return { ok: true, json: async () => ({ data: [{ index: 0, embedding: [Number(options.signal.aborted)] }] }) };
+        },
+    };
+    assert.deepEqual(await getProxyBatchVector(['test'], { apiUrl: 'https://proxy.example', model: 'embed-model' }, {}, host, { timeoutMs: 4000 }), [[0]]);
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0].aborted, false, 'the bound is cleared once the request has answered');
+});
+
+test('a provider request that never answers is abandoned at the bound instead of waiting on the socket', async () => {
+    let signal;
+    let attempts = 0;
+    const host = {
+        setAdditionalHeadersByType() {},
+        fetch(url, options) {
+            attempts++;
+            signal = options.signal;
+            // Like a real fetch, it only settles once its signal is aborted.
+            return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }));
+        },
+    };
+    await assert.rejects(
+        getProxyBatchVector(['test'], { apiUrl: 'http://127.0.0.1:17777/cute/qwen', model: 'embed-model' }, {}, host, { timeoutMs: 20 }),
+        error => error.status === 504 && /VLLM: Failed to get vector for text: timed out after/.test(error.message),
+    );
+    assert.equal(signal.aborted, true);
+    assert.equal(attempts, 1, 'an abandoned request is not retried on the backup endpoint');
 });

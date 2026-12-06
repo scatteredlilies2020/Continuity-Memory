@@ -8,6 +8,11 @@ const STORE_VERSION = 2;
 const COLLECTION_RE = /^[a-zA-Z0-9_-]{1,160}$/;
 const SUPPORTED_SOURCES = new Set(['vllm', 'openrouter']);
 const locks = new Map();
+// Raised inside the locked section of every operation that removes vectors.
+// An insert requests its vectors outside the lock; when vectors were removed
+// while it waited on the provider, its write is refused instead of bringing
+// them back.
+const removals = new Map();
 
 function httpError(message, status = 400) {
     return Object.assign(new Error(message), { status });
@@ -210,6 +215,10 @@ async function withLock(key, operation) {
     }
 }
 
+function noteRemoval(key) {
+    removals.set(key, (removals.get(key) || 0) + 1);
+}
+
 // Enumerated by the per-user sweep, including inactive providers. Never import
 // native ST indexes, create missing stores, call providers, or resurrect purges.
 export async function migrateVectorIndex(dirs, collectionId, filename) {
@@ -296,16 +305,28 @@ export function registerVectorRoutes(router, { embedTexts = hostEmbedTexts, stor
                 if (!Number.isFinite(hash) || !text || !Number.isFinite(index)) throw httpError('Vector item is invalid');
                 return { hash, text, index };
             });
+            let removed;
             await withLock(location.directory, async () => {
                 // A portable cache may still be arriving via sync. Detect that
                 // before requesting any paid replacement vectors.
                 if (storage) await read(req, location);
-                const vectors = await embedTexts({ provider: location.provider, texts: items.map(item => item.text), directories: req.user.directories, isQuery: false });
-                if (vectors.length !== items.length) throw new Error(`Embedding provider returned ${vectors.length} vectors for ${items.length} texts`);
-                const additions = items.map((item, index) => {
-                    if (!validVector(vectors[index])) throw new Error(`Embedding provider returned an invalid vector at index ${index}`);
-                    return { ...item, vector: vectors[index] };
-                });
+                removed = removals.get(location.directory) || 0;
+            });
+            // Paid embedding requests wait on the provider and must not hold the
+            // collection lock: a slow service would otherwise stall every lookup
+            // and index check for this collection until it answers.
+            const vectors = await embedTexts({ provider: location.provider, texts: items.map(item => item.text), directories: req.user.directories, isQuery: false });
+            if (vectors.length !== items.length) throw new Error(`Embedding provider returned ${vectors.length} vectors for ${items.length} texts`);
+            const additions = items.map((item, index) => {
+                if (!validVector(vectors[index])) throw new Error(`Embedding provider returned an invalid vector at index ${index}`);
+                return { ...item, vector: vectors[index] };
+            });
+            await withLock(location.directory, async () => {
+                // A purge or delete ran while the provider was answering. Storing
+                // now would bring back vectors that were removed on purpose.
+                if ((removals.get(location.directory) || 0) !== removed) {
+                    throw httpError('Vectors were removed while the embedding provider was answering. Nothing was stored for this batch; retry it.', 409);
+                }
                 const store = await read(req, location);
                 const dimensions = store.items[0]?.vector.length || additions[0]?.vector.length || 0;
                 if (additions.some(item => !validVector(item.vector, dimensions))) throw new Error('Embedding vector dimensions do not match the stored index');
@@ -328,7 +349,10 @@ export function registerVectorRoutes(router, { embedTexts = hostEmbedTexts, stor
                 const store = await read(req, location);
                 const retained = store.items.filter(item => !hashes.has(item.hash));
                 removed = store.items.length - retained.length;
-                if (removed) await write(location, { ...store, items: retained });
+                if (removed) {
+                    noteRemoval(location.directory);
+                    await write(location, { ...store, items: retained });
+                }
             });
             res.json({ ok: true, removed });
         } catch (error) { sendVectorError(res, error); }
@@ -367,11 +391,18 @@ export function registerVectorRoutes(router, { embedTexts = hostEmbedTexts, stor
             // provider. This must also work with embeddings disabled/unconfigured.
             const collectionId = collectionFromBody(req.body);
             if (storage?.purge) {
-                await storage.purge(req, collectionId, withLock);
+                // Every locked section of the purge removes vectors. Raise the
+                // removal count inside it, so an insert that is waiting on the
+                // provider cannot write them back afterwards.
+                await storage.purge(req, collectionId, (key, operation) => withLock(key, () => {
+                    noteRemoval(key);
+                    return operation();
+                }));
                 return res.json({ ok: true });
             }
             const directory = path.join(req.user.directories.root, 'continuity-memory', 'vectors', collectionId);
             await withLock(directory, async () => {
+                noteRemoval(directory);
                 await atomicWrite(path.join(directory, '.purged'), { purged: true });
                 for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
                     if (entry.isFile() && /^[a-f0-9]{64}\.json$/.test(entry.name)) {

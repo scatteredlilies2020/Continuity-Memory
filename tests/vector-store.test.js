@@ -35,6 +35,45 @@ function vectorFor(text) {
     return [0.5, 0.5];
 }
 
+function deferred() {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
+}
+
+// An index update requests its vectors outside the collection lock. A route that
+// must not wait for it is raced against a generous limit, so a regression fails
+// the test instead of deadlocking it once the request is released.
+async function whilePending(work, pending) {
+    let settled = false;
+    pending.finally(() => { settled = true; });
+    let timer;
+    const limit = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('the route waited for the in-flight embedding request')), 5000);
+    });
+    try {
+        return await Promise.race([work, limit]);
+    } finally {
+        clearTimeout(timer);
+        assert.equal(settled, false, 'the embedding request was released before the route answered');
+    }
+}
+
+// Embeds immediately until block() is called; from then on index updates wait.
+function blockingEmbedder() {
+    const started = deferred();
+    const blocked = deferred();
+    let armed = false;
+    const embedTexts = async ({ texts, isQuery }) => {
+        if (armed && !isQuery) {
+            started.resolve();
+            await blocked.promise;
+        }
+        return texts.map(vectorFor);
+    };
+    return { embedTexts, block() { armed = true; }, started, blocked };
+}
+
 test('legacy CM vectors auto-convert once at the authoritative path without re-embedding or rounding', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-vector-pack-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -195,22 +234,78 @@ test('collection-only purge clears all providers, prevents legacy resurrection, 
     assert.deepEqual((await invoke('list', base)).payload, [22]);
 });
 
-test('purge waits for an in-flight embedding insert so old vectors cannot return afterward', async t => {
+test('a purge during an in-flight embedding request refuses that batch so old vectors cannot return afterward', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'continuity-vector-purge-race-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const router = mockRouter();
-    let release;
-    const blocked = new Promise(resolve => { release = resolve; });
-    let started;
-    const embeddingStarted = new Promise(resolve => { started = resolve; });
-    registerVectorRoutes(router, { embedTexts: async ({ texts }) => { started(); await blocked; return texts.map(vectorFor); } });
+    const embedder = blockingEmbedder();
+    registerVectorRoutes(router, { embedTexts: embedder.embedTexts });
+    embedder.block();
     const inserting = call(router.routes.get('POST /vectors/insert'), root, { ...base, items: [{ hash: 11, text: 'north old', index: 0 }] });
-    await embeddingStarted;
-    const purging = call(router.routes.get('POST /vectors/purge'), root, { collectionId: base.collectionId });
-    release();
-    assert.equal((await inserting).status, 200);
-    assert.equal((await purging).status, 200);
+    await embedder.started.promise;
+    // The purge no longer waits for the provider, and nothing may bring the vectors back.
+    assert.equal((await whilePending(call(router.routes.get('POST /vectors/purge'), root, { collectionId: base.collectionId }), embedder.blocked.promise)).status, 200);
+    embedder.blocked.resolve();
+    const refused = await inserting;
+    assert.equal(refused.status, 409);
+    assert.match(refused.payload.error, /removed while the embedding provider was answering/);
     assert.deepEqual((await call(router.routes.get('POST /vectors/list'), root, base)).payload, []);
+    // A batch requested after the purge is stored as usual.
+    assert.equal((await call(router.routes.get('POST /vectors/insert'), root, { ...base, items: [{ hash: 22, text: 'east new', index: 0 }] })).status, 200);
+    assert.deepEqual((await call(router.routes.get('POST /vectors/list'), root, base)).payload, [22]);
+});
+
+test('a slow embedding request does not hold up index checks, lookups, or deletes for the same collection', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'continuity-vector-slow-embedding-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const router = mockRouter();
+    const embedder = blockingEmbedder();
+    registerVectorRoutes(router, { embedTexts: embedder.embedTexts });
+    const invoke = (route, body = base) => call(router.routes.get(`POST /vectors/${route}`), root, body);
+    await invoke('insert', { ...base, items: [{ hash: 11, text: 'north memory', index: 0 }] });
+    embedder.block();
+    const inserting = invoke('insert', { ...base, items: [{ hash: 22, text: 'east memory', index: 1 }] });
+    await embedder.started.promise;
+    assert.deepEqual((await whilePending(invoke('list'), embedder.blocked.promise)).payload, [11]);
+    const queried = await whilePending(invoke('query', { ...base, searchText: 'north question', topK: 5, threshold: 0.5 }), embedder.blocked.promise);
+    assert.deepEqual(queried.payload.hashes, [11]);
+    embedder.blocked.resolve();
+    assert.equal((await inserting).status, 200);
+    assert.deepEqual((await invoke('list')).payload.sort((left, right) => left - right), [11, 22]);
+});
+
+test('a delete during an in-flight embedding request is not undone by that batch', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'continuity-vector-delete-race-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const router = mockRouter();
+    const embedder = blockingEmbedder();
+    registerVectorRoutes(router, { embedTexts: embedder.embedTexts });
+    const invoke = (route, body = base) => call(router.routes.get(`POST /vectors/${route}`), root, body);
+    await invoke('insert', { ...base, items: [{ hash: 11, text: 'north memory', index: 0 }, { hash: 22, text: 'east memory', index: 1 }] });
+    embedder.block();
+    const inserting = invoke('insert', { ...base, items: [{ hash: 33, text: 'later memory', index: 2 }] });
+    await embedder.started.promise;
+    assert.equal((await whilePending(invoke('delete', { ...base, hashes: [11] }), embedder.blocked.promise)).payload.removed, 1);
+    embedder.blocked.resolve();
+    assert.equal((await inserting).status, 409);
+    assert.deepEqual((await invoke('list')).payload, [22]);
+});
+
+test('a delete that removes nothing does not refuse an in-flight embedding request', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'continuity-vector-noop-delete-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const router = mockRouter();
+    const embedder = blockingEmbedder();
+    registerVectorRoutes(router, { embedTexts: embedder.embedTexts });
+    const invoke = (route, body = base) => call(router.routes.get(`POST /vectors/${route}`), root, body);
+    await invoke('insert', { ...base, items: [{ hash: 11, text: 'north memory', index: 0 }] });
+    embedder.block();
+    const inserting = invoke('insert', { ...base, items: [{ hash: 22, text: 'east memory', index: 1 }] });
+    await embedder.started.promise;
+    assert.equal((await whilePending(invoke('delete', { ...base, hashes: [99] }), embedder.blocked.promise)).payload.removed, 0);
+    embedder.blocked.resolve();
+    assert.equal((await inserting).status, 200);
+    assert.deepEqual((await invoke('list')).payload.sort((left, right) => left - right), [11, 22]);
 });
 
 test('failed embeddings cannot erase or partially replace stored vectors', async t => {

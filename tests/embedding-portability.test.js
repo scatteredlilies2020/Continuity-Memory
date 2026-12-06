@@ -6,7 +6,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { registerNativeVectorRoutes } from '../plugin/native-vector-store.js';
 import { fingerprint } from '../plugin/vector-store.js';
-import { atomicStorageJson } from '../plugin/storage-json.js';
+import { atomicStorageJson, readStorageJson } from '../plugin/storage-json.js';
 import { createVectorStorageRequester } from '../extension/vector-storage-client.js';
 import { embeddingDescriptorFilename, portableEmbeddingDescriptor } from '../extension/embedding-portability.js';
 import { resolveIndexedEmbeddingProvider } from '../extension/embedding-provider.js';
@@ -19,14 +19,14 @@ const descriptor = hashes => ({ version: 1, collectionId, provider: { source: pr
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 const options = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-async function fixture(t) {
+async function fixture(t, { embedTexts } = {}) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-portability-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const dirs = { root, vectors: path.join(root, 'vectors'), files: path.join(root, 'user', 'files') };
     const routes = new Map();
     let calls = 0;
     registerNativeVectorRoutes({ post(route, handler) { routes.set(route, handler); } }, {
-        embedTexts: async ({ texts }) => { calls++; return texts.map(() => [1, 0]); },
+        embedTexts: embedTexts || (async ({ texts }) => { calls++; return texts.map(() => [1, 0]); }),
     });
     const detached = path.join(root, 'continuity-memory', 'vectors', collectionId, `${fingerprint(provider)}.json`);
     const native = path.join(dirs.vectors, provider.source, collectionId, provider.model, 'index.json');
@@ -264,4 +264,49 @@ test('delete as the first request safely migrates then updates its receipt', asy
     assert.equal((await f.invoke('delete', { ...base, hashes: [7] })).status, 200);
     assert.deepEqual((await f.invoke('list')).payload, []);
     assert.equal(f.calls(), 0);
+});
+
+function deferred() {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
+}
+
+// An index update requests its vectors outside the collection lock. A route that
+// must not wait for it is raced against a generous limit, so a regression fails
+// the test instead of deadlocking it once the request is released.
+async function whilePending(work, pending) {
+    let settled = false;
+    pending.finally(() => { settled = true; });
+    let timer;
+    const limit = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('the route waited for the in-flight embedding request')), 5000);
+    });
+    try {
+        return await Promise.race([work, limit]);
+    } finally {
+        clearTimeout(timer);
+        assert.equal(settled, false, 'the embedding request was released before the route answered');
+    }
+}
+
+test('a purge during an in-flight embedding request refuses that batch and keeps the cleared receipt', async t => {
+    const started = deferred();
+    const blocked = deferred();
+    const f = await fixture(t, { embedTexts: async ({ texts }) => { started.resolve(); await blocked.promise; return texts.map(() => [1, 0]); } });
+    await f.seed();
+    await f.invoke('list');
+    const inserting = f.invoke('insert', { ...base, items: [{ hash: 8, text: 'new', index: 1 }] });
+    await started.promise;
+    // The purge does not wait for the provider, and its cleared receipt must survive the batch.
+    assert.equal((await whilePending(f.invoke('purge', { collectionId }), blocked.promise)).status, 200);
+    blocked.resolve();
+    const refused = await inserting;
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await f.invoke('list'), { status: 200, payload: [] });
+    assert.deepEqual(await readStorageJson(f.manifest), { version: 1, collectionId, cleared: true, hashes: [] });
+    assert.deepEqual(JSON.parse(await fs.readFile(f.native, 'utf8')).items, []);
+    // A batch requested after the purge starts a new index as usual.
+    assert.equal((await f.invoke('insert', { ...base, items: [{ hash: 8, text: 'new', index: 1 }] })).status, 200);
+    assert.deepEqual((await f.invoke('list')).payload, [8]);
 });
