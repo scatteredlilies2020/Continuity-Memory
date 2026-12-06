@@ -15,7 +15,7 @@ import { clearPortableSnapshot, embedWorldInChat, getPortableSnapshot } from './
 import { buildMemoryPrompt } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1';
 import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&recap-budget=1';
 import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1';
-import { sanitizeChatExport } from './chat-sanitizer.js';
+import { sanitizeChatExport } from './chat-sanitizer.js?attachment-history=1';
 import { MEMORY_VIEW_CATEGORIES, memoryViewerPage } from './memory-viewer.js?historical-recall=1';
 import { describeMemoryEdit } from './memory-edit.js?historical-recall=1';
 import { createMemoryEditForm } from './memory-edit-form.js';
@@ -30,6 +30,7 @@ import { createContinuationPackage, prepareContinuationWorld } from './continuat
 import { canAddContinuationRecap, continuationRecapPrompt, CONTINUATION_RECAP_SYSTEM, createContinuationRecapMessage, selectContinuationDialogue, validateContinuationDialogue, validateContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1&recap-budget=1';
 import { continuationRawTailStart } from './context-reducer.js?belief-wording=4&prepared-recall=1&pending-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&raw-tail=1&recap-budget=1';
 import { selectContinuationVerbatim } from './continuation-verbatim.js';
+import { ATTACHMENT_HISTORY_KEY, assertAttachmentMetadataWritable, attachmentSelection, loadPreviousAttachment, readAttachmentHistory, saveAttachmentSwitch, verifyAttachmentRestore } from './attachment-history.js';
 import { approveExtractionReview, regenerateExtractionReview, revertExtractionReviewDraft, selectExtractionReviewCandidate, updateExtractionReviewDraft } from './extraction-review.js';
 import { alignWorldToChat, collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
 import { isWorldBoundToOtherConversation, rankSuperiorSyncedWorlds, resolveMissingWorldBinding } from './chat-ownership.js?v=0.15.0-testing.30&device-alias=1';
@@ -43,7 +44,7 @@ import { embeddingModelChoices, resolveEmbeddingConnection } from './embedding-p
 import { fetchDirectModelIds, fetchEmbeddingModelIds } from './model-discovery.js?embedding-discovery=3';
 import { bindModelSelector, populateModelSelector, syncModelSelector } from './model-selector.js?model-selection=1';
 import { createCredentialMemory, directCredentialContext, embeddingCredentialContext } from './credential-memory.js?connection-memory=1';
-import { embedPortableMemoryInChatExport, getPortableSnapshotFromChatExport, parseChatExport, removePortableMemoryFromChatExport } from './chat-export-portability.js';
+import { embedPortableMemoryInChatExport, getPortableSnapshotFromChatExport, parseChatExport, removePortableMemoryFromChatExport } from './chat-export-portability.js?attachment-history=1';
 import { forkWorldToBranch, recoverTruncatedChatPrefix } from './branch-cache.js?v=0.15.0-testing.30&historical-recall=1&tail-recovery=1&profile-owner=2';
 import { inheritBranchEmbeddings } from './branch-embeddings.js';
 import { clampReviewFontSize, DEFAULT_REVIEW_FONT_SIZE, extractionReviewRecoveryAction, pinchedReviewFontSize, REVIEW_FONT_STEP, touchDistance } from './review-display.js?v=0.15.0-testing.30';
@@ -56,6 +57,8 @@ import { isTransientApiError } from './errors.js?network-retry=1';
 import { clearHealthProblemHistory, continuityHealth, createHealthProblemTracker, dismissHealthProblems, notifyHealthProblem } from './health-status.js?storage-recovery=2&clear-problems=2&historical-recall=1&catchup-gate=3&chronicle-defer=3&digest-narrative=1&request-idle=1';
 
 let worlds = [];
+let attachmentSwitchBusy = false;
+let attachmentRestoreNotice = null;
 let creatingChatMemory = null;
 let loadingBoundWorld = null;
 let refreshingWorlds = null;
@@ -205,7 +208,7 @@ function verifyMemoryAlignment(world, { allowBranchReuse = false, sourceChatKey 
         : null;
     const alignment = branchAlignment?.ok
         ? branchAlignment
-        : alignWorldToChat(world, collectFingerprintMessages(context.chat || []), getChatKey());
+        : alignWithAttachmentHistory(world, context);
     const { world: ignored, ...diagnostic } = alignment;
     updateRuntime({ importAlignment: diagnostic });
     if (!alignment.ok) throw new Error(alignment.message);
@@ -790,6 +793,8 @@ async function loadBoundWorldOnce(expectedWorldId = getBoundWorldId()) {
 
 export async function refreshWorlds({ background = false } = {}) {
     if (!getSettings().enabled) { renderRuntime(); return null; }
+    if (attachmentSwitchBusy) return runtime.world;
+    syncAttachmentSelection();
     const chatKey = getChatKey();
     const epoch = runtime.generation;
     const current = () => getSettings().enabled && getChatKey() === chatKey && runtime.generation === epoch;
@@ -863,7 +868,8 @@ async function refreshCurrentChatWorlds(chatKey, epoch = runtime.generation) {
     let selected = getBoundWorldId();
     if (selected && !worlds.some(world => world.id === selected && !world.corrupt)) {
         const portable = getPortableSnapshot();
-        const portableEligible = portable
+        const switched = attachmentSelection(readAttachmentHistory(getContext()), selected) === selected;
+        const portableEligible = portable && (!switched || portable.world.id === selected)
             && !(getSettings().deletedWorldIds || []).includes(portable.world.id);
         if (portableEligible) {
             const restored = await ensureCurrentChatMemory(false, true);
@@ -879,6 +885,11 @@ async function refreshCurrentChatWorlds(chatKey, epoch = runtime.generation) {
                 renderRuntime();
                 return null;
             }
+        } else if (switched) {
+            const reason = 'This chat’s selected Continuity memory is not available yet. Wait for its memory files to finish syncing.';
+            updateRuntime({ world: null, status: 'waiting', lastError: reason, injectionStatus: reason });
+            renderRuntime();
+            return null;
         } else {
             const recovery = await recoverStoredWorldForCurrentChat(selected);
             if (!current()) return null;
@@ -929,7 +940,8 @@ async function recoverSuperiorSyncedWorld(world) {
         && getBoundWorldId() === world?.id && runtime.generation === epoch
         && !runtime.processing && !runtime.storyProcessing
         && !getSettings().syncedRecoveryBlockedWorldIds?.includes(world?.id);
-    if (!world || !chatKey || !current()) return world;
+    if (!world || !chatKey || !current()
+        || attachmentSelection(readAttachmentHistory(context), world.id) === world.id) return world;
     // Respect verified-empty memories saved by older versions before the
     // explicit recovery opt-out existed, including after later rebuild chunks.
     if (Number(world.revision) > 0 && !freshResetResiduals(world).length) {
@@ -1134,6 +1146,8 @@ async function recoverTruncatedPortableMemory(world, isCurrent) {
 
 export async function ensureCurrentChatMemory(createIfMissing = false, recoverStaleBinding = false) {
     if (!getSettings().enabled) return null;
+    if (attachmentSwitchBusy) return null;
+    syncAttachmentSelection();
     const boundWorldId = getBoundWorldId();
     const chatKey = getChatKey();
     const epoch = runtime.generation;
@@ -1147,6 +1161,8 @@ export async function ensureCurrentChatMemory(createIfMissing = false, recoverSt
             return await loadBoundWorldOnce(boundWorldId);
         } catch (error) {
             if (![404, 503].includes(Number(error.status))) throw error;
+            const switched = attachmentSelection(readAttachmentHistory(getContext()), boundWorldId) === boundWorldId;
+            if (switched && getPortableSnapshot()?.world.id !== boundWorldId) return null;
             console.warn('[Continuity] Bound memory is unavailable; attempting verified chat recovery.', error);
             return await ensureCurrentChatMemory(false, true);
         }
@@ -1802,6 +1818,13 @@ export function renderRuntime(refreshSettings = true) {
             ? `ATTACHED CONTINUATION MEMORY · Source: “${attachment.originName || attachment.originWorldId}” · Source ID: ${attachment.originWorldId}. This chat is using a separate attached copy; destructive actions will not delete the source memory.`
             : '');
     $('#continuity_detach').prop('hidden', !attached);
+    const history = readAttachmentHistory(getContext());
+    const previous = attachmentSelection(history, getBoundWorldId()) ? history.previous : null;
+    $('#continuity_restore_attachment').prop('hidden', !previous).prop('disabled', attachmentSwitchBusy);
+    $('#continuity_previous_attachment').prop('hidden', !previous).text(previous
+        ? (attachmentRestoreNotice?.chatKey === getChatKey() ? attachmentRestoreNotice.text
+            : `Previous stored memory: “${previous.name || previous.id}”. Restoring keeps the current memory as a separate copy.`)
+        : '');
 
     const queueText = runtime.queue.length ? ` · ${runtime.queue.length} queued` : '';
     const storyText = runtime.storyProcessing ? ` · Story ${runtime.storyStatus}` : '';
@@ -1981,7 +2004,7 @@ async function exportContinuationArc(includeRecap, verbatimCount) {
 }
 
 function verifySnapshotAlignment(world, action) {
-    const alignment = alignWorldToChat(world, collectFingerprintMessages(getContext().chat || []), getChatKey());
+    const alignment = alignWithAttachmentHistory(world, getContext());
     if (alignment.ok) return alignment;
     const detail = String(alignment.message || 'The memory does not match the open chat.').replace(/^Import blocked:\s*/i, '');
     throw new Error(`Cannot ${action}: memory is still updating or is stale. ${detail}`);
@@ -2002,7 +2025,9 @@ async function importWorld(file) {
     }
     bindCurrentChat(response.world.id);
     updateRuntime({ world: response.world });
-    await embedWorldInChat(response.world);
+    const resetHistory = forgetAttachmentSelection(response.world.id);
+    const embedded = await embedWorldInChat(response.world);
+    if (resetHistory && !embedded) await saveChatConditional();
     if (previousWorldId && previousWorldId !== response.world.id && !previousAttached && !previousSharedElsewhere) {
         try { await purgeEmbeddingIndex(previousWorldId); }
         catch (error) { console.warn('[Continuity] Could not remove the replaced memory’s derived embedding index.', error); }
@@ -2066,8 +2091,9 @@ async function startContinuationArc(file) {
         context.addOneMessage(message);
     }
     updateRuntime({ world: response.world, importAlignment: { code: 'continuation-baseline', matched: 0, pending: (getContext().chat || []).length } });
+    const resetHistory = forgetAttachmentSelection(response.world.id);
     const embedded = await embedWorldInChat(response.world, { force: true });
-    if (recap && !embedded && getChatKey() === chatKey) await saveChatConditional();
+    if ((recap || resetHistory) && !embedded && getChatKey() === chatKey) await saveChatConditional();
     if (previousWorldId && previousWorldId !== response.world.id && !previousAttached && !previousSharedElsewhere) {
         try { await purgeEmbeddingIndex(previousWorldId); }
         catch (error) { console.warn('[Continuity] Could not remove the replaced destination memory’s derived embedding index.', error); }
@@ -2098,6 +2124,116 @@ function worldIsSharedElsewhere(worldId, chatKey = getChatKey()) {
         .some(([boundChatKey, boundWorldId]) => boundChatKey !== chatKey && boundWorldId === worldId));
 }
 
+function forgetAttachmentSelection(worldId) {
+    const context = getContext();
+    const history = readAttachmentHistory(context);
+    if (!history || history.activeId === worldId) return false;
+    assertAttachmentMetadataWritable(context, getContext());
+    delete context.chatMetadata[ATTACHMENT_HISTORY_KEY];
+    return true;
+}
+
+function alignWithAttachmentHistory(world, context) {
+    const messages = collectFingerprintMessages(context.chat || []);
+    const chatKey = getChatKey();
+    const alignment = alignWorldToChat(world, messages, chatKey);
+    if (!alignment.ok && world?.id && readAttachmentHistory(context)?.activeId === world.id) {
+        try { return verifyAttachmentRestore(world, messages, chatKey); }
+        catch { /* Keep the original alignment diagnostic. */ }
+    }
+    return alignment;
+}
+
+function syncAttachmentSelection() {
+    if (attachmentSwitchBusy || runtime.processing || runtime.storyProcessing || runtime.queue.length) return;
+    const boundId = getBoundWorldId();
+    const active = attachmentSelection(readAttachmentHistory(getContext()), boundId);
+    if (!active || active === boundId) return;
+    stopEmbeddingIndexing();
+    invalidateRuntimeWork('Loaded this chat’s synced attachment selection.');
+    bindCurrentChat(active);
+    updateRuntime({ world: null, lastInjection: '', lastInjectionTokens: 0, lastGenerationRetrieval: null, nextRetrievalPreview: null });
+}
+
+async function withAttachmentSwitch(run) {
+    if (attachmentSwitchBusy || runtime.processing || runtime.storyProcessing || runtime.queue.length || runtime.pendingExtractionReview) {
+        throw new Error('Finish or stop the current Continuity work before switching attachments.');
+    }
+    const context = getContext();
+    const chatKey = getChatKey();
+    const boundId = getBoundWorldId();
+    if (!chatKey || !boundId) throw new Error('Open a chat with stored memory first.');
+    assertAttachmentMetadataWritable(context, getContext());
+    invalidateRuntimeWork('Switching this chat’s attachment.');
+    const epoch = runtime.generation;
+    const assertCurrent = () => {
+        if (getChatKey() !== chatKey || getBoundWorldId() !== boundId || runtime.generation !== epoch
+            || runtime.processing || runtime.storyProcessing || runtime.queue.length || runtime.pendingExtractionReview) {
+            throw new Error('The chat or its memory changed while switching attachments. Try again from the intended chat.');
+        }
+        assertAttachmentMetadataWritable(context, getContext());
+    };
+    attachmentSwitchBusy = true;
+    attachmentRestoreNotice = null;
+    try {
+        return await run(context, assertCurrent);
+    } finally {
+        attachmentSwitchBusy = false;
+        renderRuntime();
+    }
+}
+
+async function commitAttachmentSwitch(context, assertCurrent, world, previous, retryStatus) {
+    assertCurrent();
+    await saveAttachmentSwitch(context, getContext, world, previous, getSettings().embedMemoryInChat, async captured => {
+        const character = characters[captured.characterId];
+        const response = await fetch(captured.groupId ? '/api/chats/group/get' : '/api/chats/get', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            cache: 'no-cache',
+            body: JSON.stringify(captured.groupId ? { id: captured.chatId } : {
+                file_name: captured.chatId, ch_name: character?.name, avatar_url: character?.avatar, character_id: character?.id,
+            }),
+        });
+        if (!response.ok) throw new Error('SillyTavern could not verify the saved attachment link. The current memory was not switched.');
+        const chat = await response.json();
+        return Array.isArray(chat) ? chat[0]?.chat_metadata : null;
+    });
+    assertCurrent();
+    stopEmbeddingIndexing();
+    clearRetrievalExpansionCache();
+    invalidateRuntimeWork(retryStatus);
+    bindCurrentChat(world.id);
+    updateRuntime({
+        world, importAlignment: null, lastError: '', embeddingIndex: null,
+        lastInjection: '', lastInjectionTokens: 0, lastGenerationRetrieval: null, nextRetrievalPreview: null,
+        retryStatus,
+    });
+}
+
+async function restorePreviousAttachment() {
+    const context = getContext();
+    const history = readAttachmentHistory(context);
+    const chatKey = getChatKey();
+    const currentId = getBoundWorldId();
+    if (!history || history.activeId !== currentId) throw new Error('No previous attachment is available for this chat. Refresh its memory and try again.');
+    return await withAttachmentSwitch(async (captured, assertCurrent) => {
+        const previous = await loadPreviousAttachment(history, api.getWorld);
+        assertCurrent();
+        const { world: current } = await api.getWorld(currentId);
+        assertCurrent();
+        if (current?.id !== currentId) throw new Error('The current memory is not available to preserve. Wait for its files to finish syncing.');
+        const aligned = verifyAttachmentRestore(previous, collectFingerprintMessages(captured.chat || []), chatKey);
+        if (!window.confirm(`Restore “${previous.name || previous.id}” for this chat? The current memory will be kept separately and can be switched back to. Chat messages will not change.`)) return { cancelled: true };
+        assertCurrent();
+        const restored = aligned.changed ? (await api.saveWorld(aligned.world)).world : previous;
+        assertCurrent();
+        if (restored?.id !== previous.id) throw new Error('The stored memory changed unexpectedly and was not attached.');
+        await commitAttachmentSwitch(captured, assertCurrent, restored, current, 'Previous memory restored. Current memory was retained separately.');
+        return { world: restored };
+    });
+}
+
 async function detachToEmptyMemory({ confirm = true } = {}) {
     const world = runtime.world;
     const chatKey = getChatKey();
@@ -2109,30 +2245,20 @@ async function detachToEmptyMemory({ confirm = true } = {}) {
     const sourceName = attachment?.originName || attachment?.originWorldId || world.name;
     if (confirm && !window.confirm(`Detach “${sourceName}” from this chat? The attached stored memory and its source will not be changed or deleted. This chat will receive new, verified-empty memory.`)) return { cancelled: true };
 
-    stopEmbeddingIndexing();
-    const context = getContext();
-    const replacement = (await api.createWorld(`${context.name2 || 'Chat'} · ${context.chatId || 'Memory'}`)).world;
-    const residuals = freshResetResiduals(replacement);
-    if (residuals.length) {
-        try { await api.deleteWorld(replacement.id); }
-        catch (error) { console.warn('[Continuity] Could not remove a non-empty replacement memory.', error); }
-        throw new Error(`The detached replacement was not empty (${residuals.join(', ')}).`);
-    }
-    blockSyncedRecovery(replacement.id);
-    bindCurrentChat(replacement.id);
-    await clearPortableSnapshot();
-    updateRuntime({
-        world: replacement,
-        importAlignment: null,
-        lastInjection: '',
-        lastInjectionTokens: 0,
-        lastGenerationRetrieval: null,
-        nextRetrievalPreview: null,
-        retryStatus: 'Attached memory was detached without modifying it. This chat now has verified-empty memory.',
+    return await withAttachmentSwitch(async (context, assertCurrent) => {
+        if (getBoundWorldId() !== world.id) throw new Error('The active memory has not finished loading.');
+        const { world: retained } = await api.getWorld(world.id);
+        assertCurrent();
+        if (retained?.id !== world.id) throw new Error('The attached memory could not be verified in storage.');
+        const replacement = (await api.createWorld(`${context.name2 || 'Chat'} · ${context.chatId || 'Memory'}`)).world;
+        assertCurrent();
+        const residuals = freshResetResiduals(replacement);
+        if (residuals.length) throw new Error(`The detached replacement was not empty (${residuals.join(', ')}).`);
+        await commitAttachmentSwitch(context, assertCurrent, replacement, retained,
+            'Attached memory was detached without modifying it. Use Restore previous attachment to reconnect it.');
+        blockSyncedRecovery(replacement.id);
+        return { detached: true, retainedWorldId: world.id, world: replacement };
     });
-    if (getSettings().embedMemoryInChat) await embedWorldInChat(replacement, { force: true });
-    await refreshWorlds();
-    return { detached: true, retainedWorldId: world.id, world: replacement };
 }
 
 async function deleteScope() {
@@ -2788,6 +2914,17 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
     $('#continuity_detach').on('click', () => detachToEmptyMemory()
         .then(result => !result.cancelled && toast('success', 'Attached memory retained unchanged and detached from this chat.'))
         .catch(error => toast('error', error.message)));
+    $('#continuity_restore_attachment').on('click', () => {
+        const chatKey = getChatKey();
+        void restorePreviousAttachment()
+            .then(result => !result.cancelled && toast('success', 'Previous memory restored. Chat messages were not changed.'))
+            .catch(error => {
+                if (getChatKey() !== chatKey) return;
+                attachmentRestoreNotice = { chatKey, text: error.message };
+                renderRuntime();
+                toast('error', error.message);
+            });
+    });
     $('#continuity_stop').on('click', () => {
         const hold = holdEmbeddingIndexingForMemoryBuild();
         stopRuntime();

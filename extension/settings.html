@@ -38,7 +38,9 @@
                 <div class="continuity-button-row">
                     <button id="continuity_refresh" class="menu_button"><i class="fa-solid fa-rotate"></i> Refresh</button>
                     <button id="continuity_detach" class="menu_button" hidden><i class="fa-solid fa-link-slash"></i> Detach attached memory</button>
+                    <button id="continuity_restore_attachment" class="menu_button" type="button" hidden><i class="fa-solid fa-link"></i> Restore previous attachment</button>
                 </div>
+                <small id="continuity_previous_attachment" aria-live="polite" hidden></small>
                 <small>Created only when extraction begins, then kept separate for this chat. Briefly opening untouched chats creates no files.</small>
                 <label class="checkbox_label"><input id="continuity_embed_chat" type="checkbox"><span>Keep portable memory in chat files (global)</span></label>
                 <small>On: stored chats and SillyTavern JSONL exports include the latest matching Continuity memory for transfer between devices. Off: neither stored chats nor chat exports include a portable copy; normal memory remains in SillyTavern's user storage.</small>

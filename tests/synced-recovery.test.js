@@ -7,6 +7,7 @@ import { buildEmbeddingDocuments } from '../extension/embedding-index.js';
 import { alignWorldToChat, collectFingerprintMessages, fingerprintMessage } from '../extension/message-digest.js';
 import { freshResetResiduals, mergeExtraction } from '../extension/memory-model.js';
 import { recoverTruncatedChatPrefix } from '../extension/branch-cache.js';
+import { ATTACHMENT_HISTORY_KEY, attachmentSelection, readAttachmentHistory, verifyAttachmentRestore } from '../extension/attachment-history.js';
 
 const ui = readFileSync(new URL('../extension/ui.js', import.meta.url), 'utf8');
 const engine = readFileSync(new URL('../extension/engine.js', import.meta.url), 'utf8');
@@ -29,9 +30,11 @@ function harness() {
     const settings = { enabled: true, embedMemoryInChat: true, chatWorlds: { chat: 'bound' }, deletedWorldIds: [] };
     const calls = { list: 0, read: [], save: [], import: 0, embed: [], toast: [], settings: 0 };
     const scope = vm.createContext({ structuredClone, console, worlds: [{ id: 'synced', name: candidate.name, counts: { retryableDigest: 3 } }],
-        refreshingWorlds: null, pendingStorageRetry: null, creatingChatMemory: null, runtime: { world: structuredClone(original), generation: 0, processing: false },
+        refreshingWorlds: null, pendingStorageRetry: null, creatingChatMemory: null, runtime: { world: structuredClone(original), generation: 0, processing: false, queue: [] },
         activeChat: 'chat', settings, getSettings: () => settings,
-        getContext: () => ({ name2: 'Person', chatId: 'Chat', chat }),
+        getContext: () => ({ name2: 'Person', chatId: 'Chat', chat, chatMetadata: scope.chatMetadata }),
+        attachmentSwitchBusy: false, attachmentSelection, readAttachmentHistory, verifyAttachmentRestore,
+        stopEmbeddingIndexing() {}, invalidateRuntimeWork: () => { scope.runtime.generation++; },
         getChatKey: () => scope.activeChat, getBoundWorldId: () => settings.chatWorlds[scope.activeChat] || '',
         isWorldBoundToOtherConversation, rankSuperiorSyncedWorlds, resolveMissingWorldBinding, alignWorldToChat, collectFingerprintMessages, freshResetResiduals, recoverTruncatedChatPrefix,
         bindCurrentChat: id => { settings.chatWorlds[scope.activeChat] = id; },
@@ -59,11 +62,25 @@ function harness() {
         },
     });
     install(policy, 'blockSyncedRecovery', scope);
-    for (const name of ['refreshWorlds', 'refreshCurrentChatWorlds', 'recoverSuperiorSyncedWorld', 'reconcileBoundWorldSource',
+    for (const name of ['syncAttachmentSelection', 'alignWithAttachmentHistory', 'refreshWorlds', 'refreshCurrentChatWorlds', 'recoverSuperiorSyncedWorld', 'reconcileBoundWorldSource',
         'recoverStoredWorldForCurrentChat', 'recoverTruncatedPortableMemory', 'ensureCurrentChatMemory']) install(ui, name, scope);
     scope.loadBoundWorldOnce = async id => (await scope.api.getWorld(id)).world;
     return { scope, settings, calls, saved, original, candidate, makeWorld };
 }
+
+test('synced detach metadata overrides the old local binding without guessing before storage arrives', async () => {
+    const h = harness();
+    h.scope.chatMetadata = { [ATTACHMENT_HISTORY_KEY]: { version: 1, chatId: 'Chat', ownerKind: 'character',
+        activeId: 'detached', previous: { id: 'bound', revision: 2 } } };
+    assert.equal(await h.scope.refreshWorlds(), null);
+    assert.equal(h.settings.chatWorlds.chat, 'detached');
+    assert.match(h.scope.runtime.lastError, /finish syncing/);
+    assert.deepEqual(h.calls.read, []);
+    h.saved.set('detached', h.makeWorld('detached', 0));
+    assert.equal((await h.scope.refreshWorlds()).id, 'detached');
+    assert.deepEqual(h.calls.save, []);
+    assert.deepEqual(h.calls.read, ['detached']);
+});
 
 test('disabled refresh and automatic entry points perform no recovery, writes or notifications', async () => {
     const h = harness(); h.settings.enabled = false;

@@ -51,8 +51,10 @@ export function embedPortableMemoryInChatExport(raw, world, embeddedAt = new Dat
 export function removePortableMemoryFromChatExport(raw) {
     const parsed = parseChatExport(raw);
     const metadata = parsed.header.chat_metadata;
-    if (!metadata || typeof metadata !== 'object' || !Object.hasOwn(metadata, 'continuityMemory')) return String(raw);
+    if (!metadata || typeof metadata !== 'object'
+        || (!Object.hasOwn(metadata, 'continuityMemory') && !Object.hasOwn(metadata, 'continuityAttachmentHistory'))) return String(raw);
     delete metadata.continuityMemory;
+    delete metadata.continuityAttachmentHistory;
     parsed.lines[0] = JSON.stringify(parsed.header);
     return `${parsed.lines.join(parsed.newline)}${parsed.trailingNewline ? parsed.newline : ''}`;
 }

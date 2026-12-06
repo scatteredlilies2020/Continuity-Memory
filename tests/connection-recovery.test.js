@@ -237,7 +237,7 @@ test('a storage timeout clears after a verified refresh while an extraction fail
     const error = new Error('Continuity server request timed out.');
     const world = { id: 'saved' };
     const state = { generation: 1, lastError: 'Extractor reached its output limit.' };
-    const scope = { refreshingWorlds: null, pendingStorageRetry: null, ...errorHelpers, runtime: state, getChatKey: () => 'chat',
+    const scope = { attachmentSwitchBusy: false, syncAttachmentSelection() {}, refreshingWorlds: null, pendingStorageRetry: null, ...errorHelpers, runtime: state, getChatKey: () => 'chat',
         getSettings: () => ({ enabled: true }), updateRuntime: patch => Object.assign(state, patch),
         api: { health: async () => { if (fail) throw error; return { detachedJobs: true, version: 'updated' }; } },
         refreshCurrentChatWorlds: async () => world,
@@ -257,7 +257,7 @@ test('storage refresh results cannot mark another chat healthy or overwrite its 
     for (const failure of [false, true]) {
         let chatKey = 'first', resolve, reject;
         const state = { generation: 1, storageError: 'Other chat problem' };
-        const scope = { refreshingWorlds: null, pendingStorageRetry: null, ...errorHelpers, runtime: state, getChatKey: () => chatKey,
+        const scope = { attachmentSwitchBusy: false, syncAttachmentSelection() {}, refreshingWorlds: null, pendingStorageRetry: null, ...errorHelpers, runtime: state, getChatKey: () => chatKey,
             getSettings: () => ({ enabled: true }), updateRuntime: patch => Object.assign(state, patch),
             api: { health: async () => ({ detachedJobs: true }) },
             refreshCurrentChatWorlds: () => new Promise((done, fail) => { resolve = done; reject = fail; }),
@@ -323,6 +323,7 @@ function backgroundStorageHarness(outcomes) {
         ...errorHelpers, chatKey: 'chat', runtime: state, getChatKey: () => scope.chatKey, getBoundWorldId: () => 'bound',
         getSettings: () => ({ enabled: true, retrievalMode: 'local' }),
         document: { hidden: false, getElementById: () => ({ addEventListener() {} }) },
+        attachmentSwitchBusy: false, syncAttachmentSelection() {},
         refreshingWorlds: null, pendingStorageRetry: null, liveUiRecoveryNeeded: false, liveUiRecoveryPromise: null,
         lastLiveUiRecoveryAt: Date.now(), LIVE_UI_RECOVERY_INTERVAL: 30000,
         createHealthProblemTracker: () => tracker, captureHealthProblems: null,

@@ -1,10 +1,14 @@
+import { ATTACHMENT_HISTORY_KEY } from './attachment-history.js';
+
 const METADATA_KEY = 'continuityMemory';
 
 function stripRecord(record) {
     if (!record || typeof record !== 'object' || Array.isArray(record)) return 0;
     const metadata = record.chat_metadata;
-    if (!metadata || typeof metadata !== 'object' || !Object.hasOwn(metadata, METADATA_KEY)) return 0;
+    if (!metadata || typeof metadata !== 'object'
+        || (!Object.hasOwn(metadata, METADATA_KEY) && !Object.hasOwn(metadata, ATTACHMENT_HISTORY_KEY))) return 0;
     delete metadata[METADATA_KEY];
+    delete metadata[ATTACHMENT_HISTORY_KEY];
     return 1;
 }
 
