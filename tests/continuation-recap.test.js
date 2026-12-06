@@ -5,6 +5,7 @@ import { createContinuationPackage, prepareContinuationWorld } from '../extensio
 import { canAddContinuationRecap, continuationRecapPrompt, createContinuationRecapMessage, requestContinuationRecap, selectContinuationDialogue } from '../extension/continuation-recap.js';
 import { collectFingerprintMessages, fingerprintMessage } from '../extension/message-digest.js';
 import { EXTRACTION_VERSION } from '../extension/coverage.js';
+import { DEFAULT_CONTINUATION_VERBATIM_MESSAGES, selectContinuationVerbatim } from '../extension/continuation-verbatim.js';
 
 const user = mes => ({ name: 'Mira', is_user: true, mes });
 const assistant = mes => ({ name: 'Kai', is_user: false, mes });
@@ -87,6 +88,20 @@ test('large raw messages reach the summarizer intact even beyond the old charact
 test('the export UI defaults to including a recap, with a checkbox to opt out', () => {
     const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
     assert.match(html, /<input id="continuity_continuation_recap" type="checkbox" checked>/);
+    assert.match(html, new RegExp(`<input id="continuity_continuation_verbatim_count"[^>]*value="${DEFAULT_CONTINUATION_VERBATIM_MESSAGES}">`));
+});
+
+test('only the newest eight messages are copied by default without cutting recap input', () => {
+    const chat = Array.from({ length: 24 }, (_, i) => user(`turn ${i}`));
+    const dialogue = selectContinuationDialogue(world, 'source', collectFingerprintMessages(chat), 0);
+    const selected = selectContinuationVerbatim(dialogue);
+    const file = createContinuationPackage(world, undefined, 'Recap', selected);
+    assert.match(continuationRecapPrompt(world, 'source', dialogue), /turn 0[\s\S]+turn 23$/);
+    assert.deepEqual(file.recentDialogue, dialogue.slice(16));
+    assert.deepEqual(selectContinuationVerbatim(dialogue, '3'), dialogue.slice(-3));
+    assert.deepEqual(selectContinuationVerbatim(dialogue, '40'), dialogue);
+    assert.deepEqual(selectContinuationVerbatim(dialogue, '0'), []);
+    for (const invalid of ['', '-1', '3.5']) assert.deepEqual(selectContinuationVerbatim(dialogue, invalid), selected);
 });
 
 test('recap is optional package data and does not become an inherited memory record', () => {

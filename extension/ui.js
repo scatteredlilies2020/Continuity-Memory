@@ -29,6 +29,7 @@ import { normalizeExtractionOutputTokens } from './memory-response-policy.js?pen
 import { createContinuationPackage, prepareContinuationWorld } from './continuation-handoff.js?historical-recall=1&recap=1&raw-tail=1&verbatim=1&recap-budget=1';
 import { canAddContinuationRecap, continuationRecapPrompt, CONTINUATION_RECAP_SYSTEM, createContinuationRecapMessage, selectContinuationDialogue, validateContinuationDialogue, validateContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1&recap-budget=1';
 import { continuationRawTailStart } from './context-reducer.js?belief-wording=4&prepared-recall=1&pending-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&raw-tail=1&recap-budget=1';
+import { selectContinuationVerbatim } from './continuation-verbatim.js';
 import { approveExtractionReview, regenerateExtractionReview, revertExtractionReviewDraft, selectExtractionReviewCandidate, updateExtractionReviewDraft } from './extraction-review.js';
 import { alignWorldToChat, collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
 import { isWorldBoundToOtherConversation, rankSuperiorSyncedWorlds, resolveMissingWorldBinding } from './chat-ownership.js?v=0.15.0-testing.30&device-alias=1';
@@ -1941,7 +1942,7 @@ function downloadJson(value, filename) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-async function exportContinuationArc(includeRecap) {
+async function exportContinuationArc(includeRecap, verbatimCount) {
     const world = runtime.world;
     const chatKey = getChatKey();
     if (!world) throw new Error('Open a chat and prepare its memory first.');
@@ -1956,9 +1957,10 @@ async function exportContinuationArc(includeRecap) {
         const source = messages();
         toast('info', 'Preparing the continuation recap…');
         const rawTailStart = await continuationRawTailStart(source, chatKey, getMaxContextSize());
-        dialogue = selectContinuationDialogue(world, chatKey, source, rawTailStart);
-        const transcriptIdentity = JSON.stringify(dialogue);
-        const prompt = continuationRecapPrompt(world, chatKey, dialogue);
+        const recent = selectContinuationDialogue(world, chatKey, source, rawTailStart);
+        dialogue = selectContinuationVerbatim(recent, verbatimCount);
+        const transcriptIdentity = JSON.stringify(recent);
+        const prompt = continuationRecapPrompt(world, chatKey, recent);
         const assertSource = () => {
             if (getChatKey() !== chatKey || runtime.world?.id !== world.id) {
                 throw new Error('The source chat changed while preparing the recap. Return to it and try again.');
@@ -2880,7 +2882,7 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
     });
     $('#continuity_export_continuation').on('click', function () {
         this.disabled = true;
-        exportContinuationArc($('#continuity_continuation_recap').prop('checked'))
+        exportContinuationArc($('#continuity_continuation_recap').prop('checked'), $('#continuity_continuation_verbatim_count').val())
             .then(() => toast('success', 'Continuation-arc file downloaded. Open the destination chat and select Start continuation arc.'))
             .catch(error => toast('error', error.message))
             .finally(() => { this.disabled = false; });

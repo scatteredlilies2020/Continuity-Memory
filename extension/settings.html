@@ -56,8 +56,10 @@
                 </details>
                 <details>
                     <summary>Transfer memory</summary>
-                    <label class="checkbox_label"><input id="continuity_continuation_recap" type="checkbox" checked><span>Include a recap and verbatim recent dialogue</span></label>
-                    <small>On by default for Continue in new chat. Uncheck for a memory-only export. This option summarizes saved story context and copies the full configured raw chat tail plus unprocessed messages as written. The recap and dialogue are added together as the first user message, after any greeting, without generating a reply. The exported file contains this dialogue.</small>
+                    <label class="checkbox_label"><input id="continuity_continuation_recap" type="checkbox" checked><span>Include a recap</span></label>
+                    <label for="continuity_continuation_verbatim_count">Recent messages to copy verbatim</label>
+                    <input id="continuity_continuation_verbatim_count" class="text_pole" type="number" min="0" step="1" value="8">
+                    <small>The recap still reads the full configured raw chat tail and unprocessed messages. Only the newest messages up to this count are copied into the export and added below the recap. Each user or character message counts separately. Set 0 for recap only. Uncheck Include a recap for a memory-only export.</small>
                     <div class="continuity-button-row">
                         <button id="continuity_export" class="menu_button"><i class="fa-solid fa-file-export"></i> Export memory</button>
                         <label class="menu_button continuity-file-label"><i class="fa-solid fa-file-import"></i> Import memory<input id="continuity_import" type="file" accept="application/json,.json"></label>
