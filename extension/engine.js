@@ -47,6 +47,7 @@ import { planStoryMutationRecovery } from './story-checkpoints.js?v=0.15.0-testi
 import { DIRECT_PROFILE_ID } from './direct-profile.js?v=0.15.0-testing.30';
 import { nextChroniclePromotion, chronicleCompressionGuide, validateChronicleCompression, chronicleSize } from './chronicle.js';
 import { chronicleOutputBudgetRejected, chronicleProseOutputTokens, chronicleProseRetryFeedback, chronicleRetrySources, isChronicleTruncationError, retryChroniclePromotion } from './chronicle-retry.js?pending-recovery=1&failure-reason=1&adaptive=1&prose-promotion=1';
+import { requestContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1&recap-budget=1';
 import { retryConnection, waitForConnection } from './connection-retry.js?pending-recovery=1&network-retry=1';
 import { randomUuid } from './uuid.js';
 import { RECHECK_PROMPT, RECHECK_SCHEMA, recheckSourceSignature, runContinuityRecheck, applyContinuityRecheck } from './continuity-recheck.js';
@@ -1488,12 +1489,15 @@ function formatChronicleNodes(nodes) {
     })).join('\n');
 }
 
-export async function generateContinuationRecap(prompt, systemPrompt) {
+export async function generateContinuationRecap(prompt, systemPrompt, assertSource) {
     const settings = getSettings();
     const profileId = settings.arcProfileId || settings.memoryProfileId;
     const directKind = settings.arcProfileId === DIRECT_PROFILE_ID ? 'summary' : 'extraction';
-    const raw = await requestStructured(prompt, systemPrompt, null, 1000, profileId, directKind,
-        prompt, settings.summaryThinkingMode, true, false);
+    const raw = await requestContinuationRecap(responseLength => {
+        assertSource?.();
+        return requestStructured(prompt, systemPrompt, null, responseLength, profileId, directKind,
+            prompt, settings.summaryThinkingMode, true, false);
+    });
     return normalizeChronicleProse(raw, 'Continuation recap').summary;
 }
 

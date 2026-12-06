@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createContinuationPackage, prepareContinuationWorld } from '../extension/continuation-handoff.js';
-import { canAddContinuationRecap, continuationRecapPrompt, createContinuationRecapMessage, selectContinuationDialogue } from '../extension/continuation-recap.js';
+import { canAddContinuationRecap, continuationRecapPrompt, createContinuationRecapMessage, requestContinuationRecap, selectContinuationDialogue } from '../extension/continuation-recap.js';
 import { collectFingerprintMessages, fingerprintMessage } from '../extension/message-digest.js';
 import { EXTRACTION_VERSION } from '../extension/coverage.js';
 
@@ -12,6 +12,37 @@ const world = {
     name: 'Voyage',
     storySoFar: { source: { text: 'Mira and Kai set out across the sea.', to: 9 } },
 };
+
+test('recap starts with provider-managed output and accepts prose beyond the old cap', async () => {
+    const recap = 'Important detail. '.repeat(850).trim();
+    assert.equal(await requestContinuationRecap(async budget => {
+        assert.equal(budget, undefined);
+        return recap;
+    }), recap);
+    assert.equal(createContinuationPackage(world, undefined, recap).recap, recap);
+});
+
+test('recap retries provider truncation once with a larger allowance', async () => {
+    const cut = new Error('Direct extraction API reached its output limit (finish_reason: length).');
+    const budgets = [];
+    const request = async budget => {
+        budgets.push(budget);
+        if (budget === undefined) throw cut;
+        return 'Complete recap.';
+    };
+    assert.equal(await requestContinuationRecap(request), 'Complete recap.');
+    assert.deepEqual(budgets, [undefined, 16384]);
+    budgets.length = 0;
+    await assert.rejects(requestContinuationRecap(async budget => { budgets.push(budget); throw cut; }), error => error === cut);
+    assert.deepEqual(budgets, [undefined, 16384]);
+});
+
+test('recap does not retry unrelated errors', async () => {
+    const failure = new Error('The source chat changed.');
+    let calls = 0;
+    await assert.rejects(requestContinuationRecap(async () => { calls++; throw failure; }), error => error === failure);
+    assert.equal(calls, 1);
+});
 
 test('recap includes the configured raw tail and unprocessed dialogue outside it', () => {
     const chat = Array.from({ length: 30 }, (_, i) => user(`turn ${i}`));
