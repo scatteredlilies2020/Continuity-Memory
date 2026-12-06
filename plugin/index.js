@@ -767,8 +767,19 @@ export async function init(router, {
         try {
             const dirs = await ensureStorage(req);
             const source = req.body?.world || req.body;
-            let id = WORLD_ID_RE.test(String(source?.id || '')) ? source.id : slug(source?.name);
-            if (await optionalWorld(dirs, id)) id = slug(source?.name || id);
+            if (!source || typeof source !== 'object' || Array.isArray(source)) {
+                throw Object.assign(new Error('World payload must be an object'), { status: 400 });
+            }
+            // A memory that keeps its ID is being re-attached, not copied: its
+            // vector collection is keyed by that ID. Never replace it with a
+            // duplicate under a new ID, which would start that collection over.
+            // A copy is requested with an empty ID.
+            const requestedId = String(source.id || '');
+            let id = WORLD_ID_RE.test(requestedId) ? requestedId : slug(source.name);
+            if (WORLD_ID_RE.test(requestedId)) {
+                const { world: stored } = await openWorldRecord(dirs, requestedId);
+                if (stored) return res.json({ ok: true, existing: true, world: stored, counts: counts(stored) });
+            } else if (await optionalWorld(dirs, id)) id = slug(source.name || id);
             const world = normalizeWorld({ ...source, id, revision: -1 }, id);
             world.revision = 0;
             await writeShardedWorld(dirs, world);

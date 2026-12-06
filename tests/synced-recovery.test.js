@@ -688,3 +688,83 @@ for (const change of ['disable', 'chat', 'generation', 'binding']) {
         assert.equal(h.calls.import, 0);
     });
 }
+
+// A valid embedded copy of this chat's memory on a device that has no binding for
+// the chat, as after a chat reaches another device by sync or export.
+function portableHarness() {
+    const h = harness();
+    const portable = { world: structuredClone(h.original) };
+    h.settings.chatWorlds = {};
+    h.scope.runtime.world = null;
+    h.scope.creatingChatMemory = null;
+    h.scope.branchParentChatKey = () => '';
+    h.scope.getPortableSnapshot = () => portable;
+    h.scope.worlds = [];
+    h.calls.imported = [];
+    const importWorld = h.scope.api.importWorld;
+    h.scope.api.importWorld = async world => {
+        h.calls.imported.push(structuredClone(world));
+        return importWorld(world);
+    };
+    install(ui, 'verifyMemoryAlignment', h.scope);
+    return { ...h, portable };
+}
+
+test('a stored memory missing from the listed worlds is attached under its own ID instead of imported again', async () => {
+    const h = portableHarness();
+    const result = await h.scope.ensureCurrentChatMemory(false, true);
+    assert.equal(result.id, h.original.id, 'keep the memory ID, and with it the vector collection');
+    assert.equal(h.settings.chatWorlds.chat, h.original.id);
+    assert.equal(h.calls.import, 0, 'importing a stored memory would give it a new ID and an empty vector collection');
+    assert.deepEqual(h.calls.read, [h.original.id], 'ask the server once before treating the memory as absent');
+    assert.deepEqual(h.calls.save, []);
+    assert.deepEqual(h.calls.embed, [h.original]);
+    assert.deepEqual(h.calls.toast, []);
+});
+
+test('a memory that appears between the lookup and the import is attached under its original ID', async () => {
+    const h = portableHarness();
+    h.saved.delete(h.original.id);
+    const read = h.scope.api.getWorld;
+    h.scope.api.getWorld = async id => {
+        if (!h.saved.has(id)) throw Object.assign(new Error('Not found'), { status: 404 });
+        return await read(id);
+    };
+    h.scope.api.importWorld = async world => {
+        h.calls.import++;
+        h.calls.imported.push(structuredClone(world));
+        h.saved.set(h.original.id, structuredClone(h.original));
+        return { ok: true, existing: true, world: structuredClone(h.original) };
+    };
+    const result = await h.scope.ensureCurrentChatMemory(false, true);
+    assert.equal(result.id, h.original.id);
+    assert.equal(h.settings.chatWorlds.chat, h.original.id);
+    assert.equal(h.calls.import, 1);
+    assert.equal(h.calls.imported[0].id, h.original.id, 'only an absent memory is imported, under the ID it keeps');
+    assert.deepEqual(h.calls.embed, [h.original]);
+    assert.equal(h.calls.toast.at(-1)[0], 'info');
+    assert.deepEqual(h.calls.save, []);
+});
+
+test('storage that cannot answer is not mistaken for a missing memory', async () => {
+    const h = portableHarness();
+    h.scope.api.getWorld = async () => { throw Object.assign(new Error('Reconnecting storage'), { status: 503 }); };
+    await assert.rejects(h.scope.ensureCurrentChatMemory(false, true), /Reconnecting storage/);
+    assert.equal(h.calls.import, 0);
+    assert.equal(h.settings.chatWorlds.chat, undefined);
+    assert.deepEqual(h.calls.embed, []);
+});
+
+for (const listed of [true, false]) test(`a memory that belongs to another conversation on this device is still imported as an explicit copy (listed: ${listed})`, async () => {
+    const h = portableHarness();
+    if (listed) h.scope.worlds = [{ id: h.original.id }];
+    h.settings.chatWorlds.other = h.original.id;
+    const result = await h.scope.ensureCurrentChatMemory(false, true);
+    assert.equal(result.id, 'private-copy');
+    assert.equal(h.settings.chatWorlds.chat, 'private-copy');
+    assert.equal(h.settings.chatWorlds.other, h.original.id);
+    assert.deepEqual(h.saved.get(h.original.id), h.original);
+    assert.equal(h.calls.import, 1);
+    assert.equal(h.calls.imported[0].id, '', 'ask for the copy instead of importing under the stored ID');
+    assert.deepEqual(h.calls.save, []);
+});

@@ -397,3 +397,21 @@ test('correcting an archived Digest restores detail and removes only dependent s
     const manifest = JSON.parse(server.files.get(`continuity-memory-world-${base.id}.json`));
     assert.equal(manifest.shardedStorage.version, 2, 'without valid parent coverage, all detail stays active');
 });
+
+test('file storage attaches a memory that keeps a stored ID instead of duplicating it', async () => {
+    const server = memoryFileServer();
+    const api = createFileStorageApi({ fetchFn: server.fetchFn });
+    let { world } = await api.createWorld('Portable');
+    world.facts.push({ id: 'fact-1', subject: 'Yui', predicate: 'likes', value: 'cake' });
+    world = (await api.saveWorld(world)).world;
+    const imported = await api.importWorld({ ...world, revision: 0 });
+    assert.equal(imported.existing, true);
+    assert.deepEqual(imported.world, (await api.getWorld(world.id)).world);
+    assert.equal((await api.listWorlds()).worlds.length, 1, 'no duplicate was created');
+    const copy = await api.importWorld({ ...world, id: '' });
+    assert.equal(copy.existing, undefined);
+    assert.notEqual(copy.world.id, world.id);
+    assert.equal(copy.world.revision, 0);
+    assert.equal((await api.listWorlds()).worlds.length, 2);
+    assert.deepEqual((await api.getWorld(world.id)).world, imported.world, 'the stored memory is untouched');
+});

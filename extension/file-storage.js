@@ -488,8 +488,15 @@ export function createFileStorageApi({ fetchFn = globalThis.fetch, requestHeader
             if (!source || typeof source !== 'object' || Array.isArray(source)) throw storageError('World payload must be an object', 400);
             const index = await loadIndex();
             await retryPendingDeletes(index);
-            let id = WORLD_ID_RE.test(String(source.id || '')) ? source.id : slug(source.name);
-            if (index.worlds[id] || await readWorld(id, true)) id = slug(source.name || id);
+            const requestedId = String(source.id || '');
+            let id = WORLD_ID_RE.test(requestedId) ? requestedId : slug(source.name);
+            // A memory that keeps its ID is being re-attached, not copied: its
+            // vector collection is keyed by that ID. Never replace it with a
+            // duplicate under a new ID. A copy is requested with an empty ID.
+            if (WORLD_ID_RE.test(requestedId)) {
+                const stored = await readWorld(requestedId, true);
+                if (stored) return { ok: true, existing: true, world: stored, counts: counts(stored) };
+            } else if (index.worlds[id] || await readWorld(id, true)) id = slug(source.name || id);
             const world = normalizeWorld({ ...source, id, revision: -1 }, id);
             world.revision = 0;
             await writeShardedWorld(world);

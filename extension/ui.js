@@ -972,8 +972,10 @@ async function recoverSuperiorSyncedWorld(world) {
     if (!current()) return world;
     let saved;
     try {
+        // Ask for the copy explicitly: importing under a stored ID now
+        // returns that memory instead of duplicating it.
         saved = boundElsewhere
-            ? (await api.importWorld(best.alignment.world)).world
+            ? (await api.importWorld({ ...best.alignment.world, id: '' })).world
             : (await api.saveWorld({ ...best.alignment.world, id: world.id, revision: world.revision,
                 name: world.name, createdAt: world.createdAt })).world;
     } catch (error) {
@@ -1055,8 +1057,10 @@ async function recoverStoredWorldForCurrentChat(missingBoundWorldId) {
 
     const { stored, alignment } = matches[0];
     const boundElsewhere = isWorldBoundToOtherConversation(getSettings().chatWorlds, stored.id, chatKey, alignment, context.name2);
+    // Ask for the copy explicitly: importing under a stored ID now returns
+    // that memory instead of duplicating it.
     const saved = boundElsewhere
-        ? (await api.importWorld(alignment.world)).world
+        ? (await api.importWorld({ ...alignment.world, id: '' })).world
         : alignment.changed || (alignment.sourceChatKey && alignment.sourceChatKey !== getChatKey())
             ? (await api.saveWorld(alignment.world)).world
             : stored;
@@ -1170,7 +1174,7 @@ export async function ensureCurrentChatMemory(createIfMissing = false, recoverSt
         if (portable && !(getSettings().deletedWorldIds || []).includes(portable.world.id)) {
             let alignment;
             let verifiedStored = null;
-            const existing = worlds.find(item => item.id === portable.world.id);
+            let existing = worlds.find(item => item.id === portable.world.id) || null;
             try {
                 alignment = verifyMemoryAlignment(portable.world, {
                     allowBranchReuse: Boolean(parentChatKey),
@@ -1209,6 +1213,33 @@ export async function ensureCurrentChatMemory(createIfMissing = false, recoverSt
                     return null;
                 }
             }
+            // The listed worlds can lag storage that arrived by sync. Before this
+            // memory is treated as absent, ask the server: importing it again
+            // would give it a new ID, and with it a new, empty vector collection.
+            // Storage that cannot answer is not a missing memory.
+            let storedOnServer = null;
+            if (!existing && alignment.code !== 'branch-prefix-reused') {
+                try { storedOnServer = (await api.getWorld(portable.world.id)).world || null; }
+                catch (error) {
+                    if (Number(error.status) !== 404) throw error;
+                }
+                if (!current()) return null;
+                if (storedOnServer) existing = { id: storedOnServer.id, name: storedOnServer.name, updatedAt: storedOnServer.updatedAt };
+            }
+            // Attach to a memory that keeps its ID, so its vector collection is
+            // reused, and repair only what the verified alignment changed.
+            const attachStored = async stored => {
+                const storedAlignment = verifyMemoryAlignment(stored);
+                const saved = storedAlignment.changed || (storedAlignment.sourceChatKey && storedAlignment.sourceChatKey !== getChatKey())
+                    ? (await api.saveWorld(storedAlignment.world)).world
+                    : storedAlignment.world;
+                if (!current()) return null;
+                bindCurrentChat(saved.id);
+                updateRuntime({ world: saved });
+                if (getSettings().embedMemoryInChat) await embedWorldInChat(saved, { force: Boolean(verifiedStored) });
+                else await clearPortableSnapshot();
+                return saved;
+            };
             const boundElsewhere = alignment.code === 'branch-prefix-reused'
                 || (existing && isWorldBoundToOtherConversation(getSettings().chatWorlds, existing.id, chatKey, alignment, context.name2));
             if (existing?.corrupt && !boundElsewhere) {
@@ -1222,21 +1253,24 @@ export async function ensureCurrentChatMemory(createIfMissing = false, recoverSt
                 return recovered.world;
             }
             if (existing && !boundElsewhere) {
-                const stored = verifiedStored || (await api.getWorld(existing.id)).world;
+                const stored = verifiedStored || storedOnServer || (await api.getWorld(existing.id)).world;
                 if (!current()) return null;
-                const storedAlignment = verifyMemoryAlignment(stored);
-                const saved = storedAlignment.changed || (storedAlignment.sourceChatKey && storedAlignment.sourceChatKey !== getChatKey())
-                    ? (await api.saveWorld(storedAlignment.world)).world
-                    : storedAlignment.world;
-                if (!current()) return null;
-                bindCurrentChat(saved.id);
-                updateRuntime({ world: saved });
-                if (getSettings().embedMemoryInChat) await embedWorldInChat(saved, { force: Boolean(verifiedStored) });
-                else await clearPortableSnapshot();
+                return await attachStored(stored);
+            }
+            // A copy is wanted only for a memory that belongs to a different
+            // conversation on this device, or for a new branch. Ask for it
+            // explicitly: importing under a stored ID now returns that memory.
+            const copy = alignment.code === 'branch-prefix-reused' || Boolean(boundElsewhere);
+            const imported = await api.importWorld(copy ? { ...alignment.world, id: '' } : alignment.world);
+            if (!current()) return null;
+            if (imported?.existing && imported.world?.id === portable.world.id) {
+                // The stored memory appeared between the lookup and the import,
+                // for example because a sync finished. Attach to it instead of a
+                // duplicate so its vector collection is kept.
+                const saved = await attachStored(imported.world);
+                if (saved) toast('info', 'This chat’s memory was already stored on the server and was attached as is; its embedding index is kept.');
                 return saved;
             }
-            const imported = await api.importWorld(alignment.code === 'branch-prefix-reused'
-                ? { ...alignment.world, id: '' } : alignment.world);
             await reuseBranchEmbeddings(alignment, portable.world.id, imported.world);
             if (!current()) return null;
             bindCurrentChat(imported.world.id);
@@ -1928,6 +1962,11 @@ async function importWorld(file) {
     const previousAttached = previousWorldId && runtime.world?.id === previousWorldId && Boolean(runtime.world?.continuation);
     const previousSharedElsewhere = worldIsSharedElsewhere(previousWorldId);
     const response = await api.importWorld(alignment.world);
+    if (response?.existing) {
+        // A memory that keeps its ID is never duplicated. Attach the stored
+        // copy only if it verifies as this chat's memory.
+        verifySnapshotAlignment(response.world, 'attach the stored copy of this memory');
+    }
     bindCurrentChat(response.world.id);
     updateRuntime({ world: response.world });
     await embedWorldInChat(response.world);
@@ -1938,7 +1977,9 @@ async function importWorld(file) {
         markWorldDeleted(previousWorldId);
     }
     await refreshWorlds();
-    toast('success', `Imported “${response.world.name}”. ${alignment.message}`);
+    if (response?.existing) {
+        toast('info', `“${response.world.name}” is already stored on this server. The stored copy was attached; nothing was duplicated or replaced.`);
+    } else toast('success', `Imported “${response.world.name}”. ${alignment.message}`);
     return response.world;
 }
 
@@ -1964,7 +2005,9 @@ async function startContinuationArc(file) {
     const previousAttached = previousWorldId && runtime.world?.id === previousWorldId && Boolean(runtime.world?.continuation);
     const previousSharedElsewhere = previousWorldId && Object.entries(getSettings().chatWorlds || {})
         .some(([boundChatKey, worldId]) => boundChatKey !== chatKey && worldId === previousWorldId);
-    const response = await api.importWorld(prepared);
+    // The arc is this chat's own memory, never the source chat's: ask for a
+    // copy explicitly instead of importing under the source memory's ID.
+    const response = await api.importWorld({ ...prepared, id: '' });
     bindCurrentChat(response.world.id);
     updateRuntime({ world: response.world, importAlignment: { code: 'continuation-baseline', matched: 0, pending: (getContext().chat || []).length } });
     await embedWorldInChat(response.world, { force: true });
