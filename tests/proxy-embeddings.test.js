@@ -178,7 +178,11 @@ test('each provider request is cancellable, and a request that answers within th
     assert.equal(signals[0].aborted, false, 'the bound is cleared once the request has answered');
 });
 
-test('a provider request that never answers is abandoned at the bound instead of waiting on the socket', async () => {
+test('a provider request that never answers is abandoned at the bound instead of waiting on the socket', { timeout: 2000 }, async t => {
+    // A real pending fetch has a socket; keep this mock alive while the
+    // unref'ed production timeout runs.
+    const socket = setInterval(() => {}, 1000);
+    t.after(() => clearInterval(socket));
     let signal;
     let attempts = 0;
     const host = {
