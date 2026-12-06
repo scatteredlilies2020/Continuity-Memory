@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createContinuationPackage, prepareContinuationWorld } from '../extension/continuation-handoff.js';
 import { canAddContinuationRecap, continuationRecapPrompt, createContinuationRecapMessage, requestContinuationRecap, selectContinuationDialogue } from '../extension/continuation-recap.js';
@@ -83,7 +84,12 @@ test('large raw messages reach the summarizer intact even beyond the old charact
     assert.equal(prepareContinuationWorld(file, { chatKey: 'destination' }).recentDialogue, undefined);
 });
 
-test('recap is opt-in package data and does not become an inherited memory record', () => {
+test('the export UI defaults to including a recap, with a checkbox to opt out', () => {
+    const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
+    assert.match(html, /<input id="continuity_continuation_recap" type="checkbox" checked>/);
+});
+
+test('recap is optional package data and does not become an inherited memory record', () => {
     assert.equal(Object.hasOwn(createContinuationPackage(world), 'recap'), false);
     assert.equal(Object.hasOwn(createContinuationPackage(world), 'recentDialogue'), false);
     const file = JSON.parse(JSON.stringify(createContinuationPackage(world, undefined, ' The compass fell overboard. ')));

@@ -904,7 +904,7 @@ async function onChatRenamed(eventData) {
 }
 
 async function init() {
-    const templateResponse = await fetch(new URL('./settings.html?v=0.15.0-testing.34&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&clear-problems=2&rebuild-controls=1&continuity-recheck=1&model-selection=1&connection-memory=1&mobile-buttons=1&storage-conversion=1&build-memory-budget=3&build-lock=2&embedding-background=1&continuation-recap=1&raw-tail=1&verbatim=1', import.meta.url));
+    const templateResponse = await fetch(new URL('./settings.html?v=0.15.0-testing.34&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&clear-problems=2&rebuild-controls=1&continuity-recheck=1&model-selection=1&connection-memory=1&mobile-buttons=1&storage-conversion=1&build-memory-budget=3&build-lock=2&embedding-background=1&continuation-recap=1&raw-tail=1&verbatim=1&recap-default=1', import.meta.url));
     if (!templateResponse.ok) throw new Error(`Could not load settings template: ${templateResponse.status} ${templateResponse.statusText}`);
     const html = $(await templateResponse.text());
     const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
