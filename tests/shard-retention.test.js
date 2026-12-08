@@ -364,7 +364,10 @@ test('storage upkeep removes temporary files left by interrupted saves once they
     const young = await write(path.join(dirs.worlds, `test-world.json.15464.b3bc8c36d1e2.tmp`), 0);
     // An unfinished save from moments ago is indistinguishable from one in progress.
     const unrelated = [await write(path.join(dirs.worlds, 'notes.tmp'), 20), await write(path.join(dirs.worlds, 'test-world.json.abc.a3bc8c36d1e2.tmp'), 20),
-        await write(path.join(dirs.worlds, 'test-world.json.15464.a3bc8c.tmp'), 20), await write(path.join(dirs.worlds, 'test-world.json.15464.A3BC8C36D1E2.tmp'), 20),
+        await write(path.join(dirs.worlds, 'test-world.json.15464.a3bc8c.tmp'), 20),
+        // Uppercase is not a temporary-file name. It uses another process
+        // number, because on Windows names that differ only by case are one file.
+        await write(path.join(dirs.worlds, 'test-world.json.15465.A3BC8C36D1E2.tmp'), 20),
         await write(path.join(dirs.worlds, 'test-world.json.15464.a3bc8c36d1e2.bak'), 20)];
     const warn = console.warn;
     console.warn = () => {};
