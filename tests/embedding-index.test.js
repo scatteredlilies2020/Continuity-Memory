@@ -43,6 +43,21 @@ test('builds stable embedding documents from canonical structured records only',
     assert.equal(stableEmbeddingHash('same text'), stableEmbeddingHash('same text'));
 });
 
+test('Digests are not indexed because their prose is always sent as Chronicle C0', () => {
+    const world = sampleWorld();
+    world.capsules = [{
+        id: 'capsule-pier', chatKey: 'chat', from: 0, to: 7, title: 'The pier at dusk', storyTime: 'Day 1',
+        location: 'Old pier', participants: ['Alice'],
+        opening: 'Alice reached the old pier.', beats: ['She found a locked crate.'], closing: 'She hid the key.', emotionalArc: 'wary to resolved',
+    }];
+    world.chronicle = [{ id: 'chronicle:capsule-pier', chatKey: 'chat', level: 0, title: 'The pier at dusk', text: 'Alice reached the old pier.', childIds: [] }];
+    const documents = buildEmbeddingDocuments(world);
+    assert.ok(!documents.some(document => document.key.startsWith('capsule:')));
+    assert.ok(!documents.some(document => document.text.includes('locked crate')));
+    // Unrelated structured records keep the exact vectors they had before.
+    assert.deepEqual(documents, buildEmbeddingDocuments({ ...sampleWorld(), chronicle: world.chronicle }));
+});
+
 test('embedding query uses only the configured recent non-system messages', () => {
     const messages = [
         { name: 'System', mes: 'Do not include this.', is_system: true },

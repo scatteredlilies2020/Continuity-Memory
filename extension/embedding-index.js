@@ -3,6 +3,10 @@ import { supportingRecords, supportingEvidenceText } from './supporting-memories
 import { isFreshActiveState } from './state-lifecycle.js';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
 
+// Digests (capsules) are deliberately absent. Each Digest becomes a Chronicle
+// C0 in the same merge that saves it, so its prose is always sent as part of
+// "Story so far" and retrieval never searches Digests. Indexing them only
+// added vectors that could not be recalled.
 const INDEXED_CATEGORIES = Object.freeze([
     ['entity', 'entities', ['name', 'type', 'aliases', 'description']],
     ['fact', 'facts', ['subject', 'predicate', 'value', 'category', 'persistence']],
@@ -11,7 +15,6 @@ const INDEXED_CATEGORIES = Object.freeze([
     ['event', 'events', ['title', 'summary', 'participants', 'location', 'storyTime', 'consequences']],
     ['thread', 'threads', ['title', 'detail', 'status', 'participants']],
     ['background', 'backgrounds', ['topic', 'summary', 'status', 'certainty', 'participants']],
-    ['capsule', 'capsules', ['title', 'storyTime', 'location', 'participants', 'opening', 'beats', 'emotionalArc', 'closing']],
     ['correction', 'corrections', ['instruction', 'summary']],
 ]);
 
