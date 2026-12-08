@@ -1,7 +1,7 @@
 import { planExtractionOutput } from './extraction-budget.js';
 import { formatStructuredResponseGuide, EXTRACTION_OUTPUT_CHECK, DIGEST_EXTRACTION_FIELD_GUIDE } from './extraction-contract.js';
 import { formatExtractionMessages } from './extraction-context.js';
-import { buildExtractionSystemPrompt, DEFAULT_EXTRACTION_TASK_TEMPLATE, renderPromptTemplate, rewriteDigestNarrativeInstructions } from './prompts.js?template-literal=1';
+import { buildExtractionSystemPrompt, DEFAULT_EXTRACTION_TASK_TEMPLATE, renderPromptTemplate, rewriteDigestNarrativeInstructions } from './prompts.js?template-literal=1&events-rule=1';
 import { canonicalFactReference } from './reconciliation-policy.js';
 import { isActiveState, latestSourceRange } from './state-lifecycle.js';
 import { temporalContext } from './temporal-anchors.js';

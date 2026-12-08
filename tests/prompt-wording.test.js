@@ -27,6 +27,18 @@ test('old assembled defaults upgrade exactly to current builders without duplica
     }
 });
 
+test('events are limited to turning points, in the default and in an already-saved prompt', () => {
+    assert.match(DEFAULT_EXTRACTION_SYSTEM_PROMPT, /Events hold only turning points/u);
+    assert.doesNotMatch(DEFAULT_EXTRACTION_SYSTEM_PROMPT, /Events hold notable completed occurrences/u);
+    // A prompt saved before the rule keeps its custom wording and gains the rule once.
+    const saved = `Custom prefix.\n${old.extractionSystemPrompt}`;
+    const upgraded = buildExtractionSystemPrompt(saved);
+    assert.ok(upgraded.startsWith('Custom prefix.\n'));
+    assert.equal(upgraded.split('Events hold only turning points').length, 2);
+    assert.doesNotMatch(upgraded, /Events hold notable completed occurrences/u);
+    assert.match(saved, /Events hold notable completed occurrences/u);
+});
+
 test('wording upgrader leaves independently written instructions alone', () => {
     const custom = 'Keep my descriptions detailed. Working for a guild can imply membership in this setting.';
     assert.equal(upgradePromptWording(custom), custom);

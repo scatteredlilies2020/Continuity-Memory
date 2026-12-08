@@ -1,7 +1,7 @@
 import { getRequestHeaders, isGenerating } from '/script.js';
 import { buildEmbeddingDocuments, buildEmbeddingQuery, semanticRanksFromResponse } from './embedding-index.js?v=0.15.0-testing.30&historical-recall=1';
 import { resolveIndexedEmbeddingProvider } from './embedding-provider.js?portable-vectors=1';
-import { getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
+import { getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { onRuntimeChange, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { createVectorStorageRequester, vectorStorageError } from './vector-storage-client.js?portable-vectors=1&cache-status=1';
 import { embeddingRetryDelay, isRetryableEmbeddingError } from './embedding-retry.js?v=0.15.0-testing.30';
@@ -9,7 +9,7 @@ import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&c
 import { asRoleplayBlockingError } from './generation-policy.js?v=0.15.0-testing.30';
 import { embeddingCatchUpEligible, embeddingCoverageReady } from './embedding-policy.js?embedding-background=1';
 import { embeddingCollectionId as collectionId } from './embedding-portability.js?branch-vectors=1';
-import { getProcessingCoverage } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1';
+import { getProcessingCoverage } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1&events-rule=1';
 
 const syncedIndexes = new Map();
 const activeSyncs = new Map();
