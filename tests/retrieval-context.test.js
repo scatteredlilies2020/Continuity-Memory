@@ -84,3 +84,25 @@ test('AI lookup failure still uses contextual local recall', async () => {
     const result = buildMemoryPrompt(fixture(), exchange, 5000, 'chat', retrieval.terms, undefined, retrieval.ranks, options);
     assert.match(result.prompt, /Celand/);
 });
+
+test('memory repeats only what lies wholly inside a kept run of raw chat', () => {
+    const world = fixture();
+    world.scene = { location: 'Workshop', time: 'Dusk', participants: ['Rolf'], activity: 'Reviewing the shipment', mood: 'Tense',
+        sources: [{ chatKey: 'chat', from: 0, to: 7 }] };
+    const recall = ranges => buildMemoryPrompt(world, exchange, 5000, 'chat', [], undefined, new Map(), { rawTailRange: ranges }).prompt;
+    // Every record, the checkpoint and the Digest come from messages 0–7, and
+    // the request still sends all of them as raw chat.
+    const raw = recall([{ from: 0, to: 7 }]);
+    for (const repeated of ['Story so far:', 'Workshop arrival', 'silver maker stamp', 'Tone: Tense', 'spring flood', 'Celand']) {
+        assert.ok(!raw.includes(repeated), `${repeated} repeated raw chat`);
+    }
+    // A request that dropped message 4 sends 0–3 and 5–7. A Digest or record
+    // that spans the dropped message is no longer wholly raw and must be sent.
+    const split = recall([{ from: 0, to: 3 }, { from: 5, to: 7 }]);
+    for (const omitted of ['Story so far:', 'Workshop arrival', 'silver maker stamp', 'Tone: Tense', 'spring flood', 'Celand']) {
+        assert.ok(split.includes(omitted), `${omitted} was omitted`);
+    }
+    // No kept run means nothing is raw: the same as passing no range at all.
+    assert.equal(recall([]), buildMemoryPrompt(world, exchange, 5000, 'chat', [], undefined, new Map()).prompt);
+    assert.equal(recall(null), recall([]));
+});

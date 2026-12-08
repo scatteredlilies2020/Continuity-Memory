@@ -5,6 +5,7 @@ Continuity Memory automatically builds and updates memory for long SillyTavern c
 ## What it does
 
 - **Keeps recent chat as-is.** New and unprocessed messages remain available in their original form.
+- **Does not repeat recent chat.** Before a reply, Continuity measures which messages the request still sends verbatim and leaves out memory that comes entirely from them: their Digest entries, events, facts, supporting observations, and the scene checkpoint. If a tight request drops an already-summarized message to make room, that message's Digest goes back in, so no scene is sent twice and none is lost.
 - **Builds rolling summaries.** A detailed **Digest** covers each completed group of messages. Older history is combined into a **Recursive Chronicle**, which gives the response model a compact timeline of the story.
 - **Saves important details separately.** It records facts, events, relationships, character and world states, and supporting observations, with links back to their source messages.
 - **Recalls relevant memories.** When a reply is being prepared, it selects older details related to the current conversation instead of adding everything it has stored. Local matching is built in; AI-assisted search and semantic embeddings are optional.

@@ -45,6 +45,47 @@ function messageRange(messages) {
     return indexes.length ? { from: Math.min(...indexes), to: Math.max(...indexes) } : null;
 }
 
+// Maximal runs of consecutive chat indexes. A missing index ends the run it
+// sat in instead of joining the two around it, unless the caller confirms
+// that nothing memory can cite sits in the gap.
+function contiguousRuns(indexes, gapIsMemoryless = () => false) {
+    const runs = [];
+    let run = null;
+    for (const value of indexes) {
+        const index = Number(value);
+        if (!Number.isInteger(index)) {
+            run = null;
+            continue;
+        }
+        if (run && (index === run.to + 1 || gapIsMemoryless(run.to + 1, index))) run.to = index;
+        else {
+            run = { from: index, to: index };
+            runs.push(run);
+        }
+    }
+    return runs;
+}
+
+// Hidden (system) messages leave gaps between the chat indexes memory cites.
+// They are never extracted, so such a gap does not split a run of raw chat.
+function memorylessGap(from, to) {
+    const gap = (getContext()?.chat || []).slice(from, to);
+    return gap.length === to - from && gap.every(message => message?.is_system);
+}
+
+// The chat indexes a request keeps as raw chat when it hides nothing. Memory
+// sources cite the mapped source index, so a message without one never joins
+// a run.
+function wholeChatRuns(coreChat) {
+    try {
+        return contiguousRuns(mapContextMessages(coreChat, getContext()?.chat)
+            .filter(item => !item.message?.is_system)
+            .map(item => item.sourceIdentity?.index), memorylessGap);
+    } catch (error) {
+        return contiguousRuns((coreChat || []).map(message => message?.index));
+    }
+}
+
 async function countMessage(identity) {
     const fingerprint = fingerprintMessage(identity);
     if (tokenCache.has(fingerprint)) return tokenCache.get(fingerprint);
@@ -83,20 +124,20 @@ export async function continuationRawTailStart(messages, chatKey, contextSize = 
 export async function reduceChatContext(coreChat, contextSize, _abort, type, { cachedOnly = false, memoryTokens = null, allowBlock = true } = {}) {
     const settings = getSettings();
     if (!canReduceContext(settings, coreChat, type)) {
-        return { rawTailRange: messageRange(coreChat) };
+        return { rawTailRange: messageRange(coreChat), rawTailRanges: wholeChatRuns(coreChat) };
     }
 
     try {
         const worldId = getBoundWorldId();
         const chatKey = getChatKey();
-        if (!worldId || !chatKey) return { rawTailRange: messageRange(coreChat) };
+        if (!worldId || !chatKey) return { rawTailRange: messageRange(coreChat), rawTailRanges: wholeChatRuns(coreChat) };
         let world = runtime.world?.id === worldId ? runtime.world : cachedOnly ? null : await loadBoundWorld();
         const processed = new Map((world?.sources?.[chatKey]?.processedMessages || [])
             .filter(item => Number(item.version) === EXTRACTION_VERSION)
             .map(item => [Number(item.index), item.fingerprint]));
         if (!processed.size) {
             updateRuntime({ contextReduction: { mode: 'waiting-for-extraction', hiddenMessages: 0, hiddenTokens: 0, tailMessages: coreChat.length, tailTurns: Math.ceil(coreChat.length / 2), tailTokens: 0 } });
-            return { rawTailRange: messageRange(coreChat) };
+            return { rawTailRange: messageRange(coreChat), rawTailRanges: wholeChatRuns(coreChat) };
         }
 
         const mapped = mapContextMessages(coreChat, getContext().chat || []);
@@ -143,7 +184,7 @@ export async function reduceChatContext(coreChat, contextSize, _abort, type, { c
             const promptIdentity = mappedMessage?.promptIdentity;
             const sourceIdentity = mappedMessage?.sourceIdentity;
             if (!promptIdentity || !sourceIdentity) {
-                entries.push({ message, covered: null, tokens: fitTokens(position) });
+                entries.push({ message, covered: null, tokens: fitTokens(position), system: Boolean(message?.is_system) });
                 continue;
             }
             const fingerprint = fingerprintMessage(sourceIdentity);
@@ -153,7 +194,8 @@ export async function reduceChatContext(coreChat, contextSize, _abort, type, { c
                 hiddenMessages++;
                 continue;
             }
-            entries.push({ message, covered, tokens: fitTokens(position) });
+            entries.push({ message, covered, tokens: fitTokens(position),
+                sourceIndex: sourceIdentity.index, tail: tailPositions.has(position), system: Boolean(message?.is_system) });
         }
 
         // Messages memory has not reached yet are the only raw history no
@@ -188,7 +230,7 @@ export async function reduceChatContext(coreChat, contextSize, _abort, type, { c
                 throw asRoleplayBlockingError(new Error(`${detail} Wait for memory to catch up and retry, or raise the context size or lower the memory share.`));
             }
             updateRuntime({ contextReduction: { mode: 'raw-over-room', hiddenMessages, hiddenTokens, tailMessages: coreChat.length, tailTurns: Math.ceil(coreChat.length / 2), tailTokens: 0, rawRoom: room, uncoveredTokens } });
-            return { rawTailRange: messageRange(coreChat), rawRoom: room, uncoveredTokens };
+            return { rawTailRange: messageRange(coreChat), rawTailRanges: wholeChatRuns(coreChat), rawRoom: room, uncoveredTokens };
         }
         const kept = entries.filter(item => !item.dropped).map(item => item.message);
         hiddenMessages += roomHiddenMessages;
@@ -217,7 +259,16 @@ export async function reduceChatContext(coreChat, contextSize, _abort, type, { c
             .filter(item => tailPositions.has(item.position))
             .map(item => item.sourceIdentity?.index)
             .filter(Number.isFinite);
-        return { rawTailRange: rawTailIndexes.length ? { from: Math.min(...rawTailIndexes), to: Math.max(...rawTailIndexes) } : null, rawRoom: room, uncoveredTokens };
+        // Only tail messages memory has summarized can be dropped, and only raw
+        // chat that is actually sent may let memory omit a Digest. Report the
+        // kept runs exactly: the span above still includes a dropped message,
+        // and an empty message inside the tail is sent but never budgeted.
+        const firstKeptTail = entries.findIndex(item => !item.dropped && item.tail);
+        const rawTailRanges = firstKeptTail < 0 ? [] : contiguousRuns(entries.slice(firstKeptTail)
+            .filter(item => !item.dropped && !item.system)
+            .map(item => item.sourceIndex), memorylessGap);
+        return { rawTailRange: rawTailIndexes.length ? { from: Math.min(...rawTailIndexes), to: Math.max(...rawTailIndexes) } : null,
+            rawTailRanges, rawRoom: room, uncoveredTokens };
     } catch (error) {
         // A refusal is the decision, not a failure: it must reach the caller.
         if (isRoleplayBlockingError(error)) throw error;
@@ -226,7 +277,7 @@ export async function reduceChatContext(coreChat, contextSize, _abort, type, { c
             contextReduction: { mode: 'failed-open', hiddenMessages: 0, hiddenTokens: 0, tailMessages: coreChat.length, tailTurns: Math.ceil(coreChat.length / 2), tailTokens: 0 },
             lastError: `Context reduction failed safely: ${error.message}`,
         });
-        return { rawTailRange: messageRange(coreChat) };
+        return { rawTailRange: messageRange(coreChat), rawTailRanges: wholeChatRuns(coreChat) };
     }
 }
 

@@ -19,7 +19,7 @@ const RETRIEVAL_FIELDS = {
 import { isFreshActiveState, isLastKnownActiveState, latestSourceInRawTail, latestSourceRange, sourcedWhollyInRawTail, sourcedFromInvalidExtraction } from './state-lifecycle.js';
 import { anchoredRelativeText, anchoredStoryTime } from './temporal-anchors.js';
 import { retrievalMessageText } from './retrieval-query.js?v=0.15.0-testing.30';
-import { compactPromptProvenance } from './prompt-provenance.js?v=0.15.0-testing.30';
+import { compactPromptProvenance } from './prompt-provenance.js?v=0.15.0-testing.30&raw-tail-recall=1';
 import { formatEntityProfile } from './entity-profile.js';
 import { activeChronicleNodes, chronicleAllowance, renderChronicleFrontier } from './chronicle.js';
 import { recordHasCopiedStatusPanel } from './status-panel.js';
@@ -1396,6 +1396,23 @@ function memoryRow(category, item, text) {
     return { text, key: memoryRowKey(category, item), ...(category === 'fact' ? { equivalenceKey: factEvidenceKey(item) } : {}) };
 }
 
+// The row already names both ends, so a description that opens with
+// "Relationship between A and B:" says the same pair three times. Keep the
+// rest of the description word for word.
+function relationshipRowBody(item) {
+    const ends = [...new Set([plain(item.from), plain(item.to)])].filter(Boolean)
+        .map(value => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).sort((a, b) => b.length - a.length);
+    let description = plain(item.dynamic);
+    if (ends.length === 2) {
+        description = description.replace(new RegExp(
+            `^\\s*Relationship between (?:${ends.join('|')}) and (?:${ends.join('|')})\\s*:\\s*`, 'iu'), '');
+    }
+    const type = plain(item.kind);
+    const status = plain(item.status);
+    return [description ? `Description: ${description}` : '', type ? `Type: ${type}.` : '', status ? `Status: ${status}.` : '']
+        .filter(Boolean).join(' ');
+}
+
 function addFairSections(parts, sections, budget, admitted = new Set(), packed = [], formatText = text => text, renderedSections = []) {
     const populated = sections.filter(section => section.rows.length > 0);
     if (!populated.length) return admitted;
@@ -1557,10 +1574,15 @@ export function buildMemoryPrompt(world, recentMessages, budgetTokens = 2500, ch
     const parts = { value: `<continuity>\n${INJECTION_GUIDANCE}\n${guidance && guidance !== INJECTION_GUIDANCE ? `${guidance}\n` : ''}` };
     const sections = [];
     const addSection = (title, rows) => sections.push({ title, rows: rows.filter(Boolean) });
+    // A live reply passes the exact runs of raw messages the request keeps.
+    // A record repeats raw chat only when every source lies inside one run:
+    // a Digest that spans a message the request dropped still has to be sent.
     const rawTailRange = options.rawTailRange || null;
+    const rawTailRuns = (Array.isArray(rawTailRange) ? rawTailRange : rawTailRange ? [rawTailRange] : [])
+        .filter(range => Number.isFinite(Number(range?.from)) && Number.isFinite(Number(range?.to)));
     const invalidSourceRanges = Array.isArray(options.invalidSourceRanges) ? options.invalidSourceRanges : [];
-    const latestIsRaw = item => latestSourceInRawTail(item, chatKey, rawTailRange);
-    const whollyRaw = item => sourcedWhollyInRawTail(item, chatKey, rawTailRange);
+    const latestIsRaw = item => rawTailRuns.some(range => latestSourceInRawTail(item, chatKey, range));
+    const whollyRaw = item => rawTailRuns.some(range => sourcedWhollyInRawTail(item, chatKey, range));
     const sourceIsCurrent = item => !recordHasCopiedStatusPanel(item) && !sourcedFromInvalidExtraction(item, invalidSourceRanges);
     // A recent mention is not proof that raw chat contains every detail of a
     // merged lore record. Suppress durable recall only when all its sources are
@@ -1753,14 +1775,8 @@ export function buildMemoryPrompt(world, recentMessages, budgetTokens = 2500, ch
         semanticRanks,
     ), 1).slice(0, 12);
     const relationships = recordSelections('Relationships', 'relationship', relationshipMatches)
-        .map(({ item }) => {
-            const description = plain(item.dynamic);
-            const type = plain(item.kind);
-            const status = plain(item.status);
-            const body = [description ? `Description: ${description}` : '', type ? `Type: ${type}.` : '', status ? `Status: ${status}.` : '']
-                .filter(Boolean).join(' ');
-            return memoryRow('relationship', item, `- ${item.from} ↔ ${item.to}: ${anchoredRelativeText(body, item)}`);
-        });
+        .map(({ item }) => memoryRow('relationship', item,
+            `- ${item.from} ↔ ${item.to}: ${anchoredRelativeText(relationshipRowBody(item), item)}`));
     addSection('Relationships', relationships);
 
     const perspectives = takeMatches('Character perspectives (not established facts)', 'fact', availableFacts.filter(isAttributedBeliefFact), 16, item => item.persistence === 'persistent' ? 2 : 0)
@@ -1921,12 +1937,7 @@ export function buildMemoryPrompt(world, recentMessages, budgetTokens = 2500, ch
             : `- [fact] ${item.subject} — ${item.predicate}: ${anchoredRelativeText(item.value, item)}`;
         if (category === 'state') return `- [${isLastKnownActiveState(world, item, chatKey) ? 'last-known; not confirmed current' : 'state'}] ${item.subject} — ${item.attribute}: ${anchoredRelativeText(item.value, item)}`;
         if (category === 'relationship') {
-            const description = plain(item.dynamic);
-            const type = plain(item.kind);
-            const status = plain(item.status);
-            const body = [description ? `Description: ${description}` : '', type ? `Type: ${type}.` : '', status ? `Status: ${status}.` : '']
-                .filter(Boolean).join(' ');
-            return `- [relationship] ${item.from} ↔ ${item.to}: ${anchoredRelativeText(body, item)}`;
+            return `- [relationship] ${item.from} ↔ ${item.to}: ${anchoredRelativeText(relationshipRowBody(item), item)}`;
         }
         if (category === 'thread' || category === 'background') return `- ${supportingEvidenceText(item, { compact: true })}`;
         if (category === 'event') {

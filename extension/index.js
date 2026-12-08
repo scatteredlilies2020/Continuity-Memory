@@ -3,17 +3,17 @@ import { getContext } from '/scripts/st-context.js';
 import { getTokenCountAsync } from '/scripts/tokenizers.js';
 import { oai_settings, promptManager } from '/scripts/openai.js';
 import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1&library-read-timeout=1';
-import { captureChatCompletionOverhead, captureTextCompletionOverhead, reduceChatContext } from './context-reducer.js?belief-wording=4&prepared-recall=1&pending-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&raw-tail=1&recap-budget=1';
+import { captureChatCompletionOverhead, captureTextCompletionOverhead, reduceChatContext } from './context-reducer.js?belief-wording=4&prepared-recall=1&pending-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&raw-tail=1&recap-budget=1&raw-tail-recall=1';
 import { applyExtractionRequestSettings, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maintainChronicleHierarchy, maybeAutoExtract, repairDivergedBranch, startPinnedBuild, syncChangedExtractions } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1';
-import { buildMemoryPrompt, prepareRetrievalCorpus } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1';
+import { buildMemoryPrompt, prepareRetrievalCorpus } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&raw-tail-recall=1';
 import { invalidateRuntimeWork, invalidateStoryWork, isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { getBoundWorldId, getChatKey, getSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1';
-import { ensureCurrentChatMemory, initUI, refreshModelProfiles, renderChronicleTokenCount, renderRuntime, refreshWorlds, restorePendingExtractionReview } from './ui.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=3&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=2&settings-status=1&clear-problems=2&historical-recall=1&embedding-discovery=3&model-selection=1&connection-memory=1&continuity-recheck=1&storage-conversion=1&tail-recovery=1&device-alias=1&portable-vectors=1&cache-status=1&branch-vectors=1&chronicle-defer=3&chronicle-token-meter=1&digest-narrative=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&request-idle=1&pinned-builds=7&embedding-background=1&stored-identity=1&continuation-recap=1&raw-tail=1&verbatim=1&recap-budget=1&verbatim-count=1&attachment-history=1&storage-cleanup=1';
+import { ensureCurrentChatMemory, initUI, refreshModelProfiles, renderChronicleTokenCount, renderRuntime, refreshWorlds, restorePendingExtractionReview } from './ui.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=3&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=2&settings-status=1&clear-problems=2&historical-recall=1&embedding-discovery=3&model-selection=1&connection-memory=1&continuity-recheck=1&storage-conversion=1&tail-recovery=1&device-alias=1&portable-vectors=1&cache-status=1&branch-vectors=1&chronicle-defer=3&chronicle-token-meter=1&digest-narrative=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&request-idle=1&pinned-builds=7&embedding-background=1&stored-identity=1&continuation-recap=1&raw-tail=1&verbatim=1&recap-budget=1&verbatim-count=1&attachment-history=1&storage-cleanup=1&raw-tail-recall=1';
 import { resolveInjectionPlacement } from './injection-placement.js';
 import { clearPromptManagerInjection, configurePromptManagerInjection } from './prompt-manager-injection.js';
 import { blankSavedPromptMemory, isUnsavedPromptExport } from './preset-leak-guard.js';
 import { resolveInjectionBudget } from './injection-budget.js?pending-recovery=1';
-import { injectionScope, latestAvailableWorld, prepareInjectionSnapshot, readyInjectionSnapshot } from './prepared-injection.js?current-recall=1&bounded-recall=1';
+import { injectionScope, latestAvailableWorld, prepareInjectionSnapshot, readyInjectionSnapshot } from './prepared-injection.js?current-recall=1&bounded-recall=1&raw-tail-recall=1';
 import { getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1';
 import { resolveDeletedChatBinding, resolveRenamedChatBinding } from './chat-ownership.js?v=0.15.0-testing.30';
 import { collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
@@ -326,8 +326,22 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
         const semanticRanks = retrieval?.ranks || new Map();
         const expandedTerms = retrieval?.terms || [];
         const retrievalKey = JSON.stringify([retrieval?.assist.mode, [...semanticRanks], expandedTerms]);
+        // Memory must not retell scenes the request still sends as raw chat, yet
+        // it has to keep the Digest of any summarized message a tight request
+        // drops. Both depend on which raw messages survive, so measure that
+        // first from cached counts: nothing here waits for a tokenizer.
+        const tailKey = ranges => JSON.stringify(Array.isArray(ranges) ? ranges : null);
+        let rawTailRanges = null;
+        if (world) {
+            const kept = await timeGenerationStep('CM: raw history beside memory', () => reduceChatContext(coreChat.slice(), contextSize, abort, type,
+                { cachedOnly: true, allowBlock: false }), timing);
+            controller.signal.throwIfAborted();
+            // No kept run withholds nothing, exactly like an unknown request.
+            rawTailRanges = kept?.rawTailRanges?.length ? kept.rawTailRanges : null;
+        }
         const prepared = readyInjectionSnapshot(preparedInjection, {
             chatKey: getChatKey(), world, scope: injectionScope(settings, context.maxContext), sourceMessages, recentMessages: recent,
+            rawTailRanges,
         });
         let snapshot = prepared?.injection && preparedInjection.retrievalKey === retrievalKey
             ? { ...prepared, assist: retrieval.assist } : null;
@@ -339,7 +353,8 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
             const invalidSourceRanges = findInvalidExtractionRanges(world, sourceMessages, getChatKey());
             const result = await timeGenerationStep('CM: current-turn memory selection', () => buildMemoryPrompt(
                 world, recent, budget.tokens, chatKey, expandedTerms, settings.injectionInstruction, semanticRanks,
-                { invalidSourceRanges, includeSceneCheckpoint: coverage.pending === 0, includeStorySoFar: settings.storySoFarEnabled },
+                { invalidSourceRanges, includeSceneCheckpoint: coverage.pending === 0, includeStorySoFar: settings.storySoFarEnabled,
+                    rawTailRange: rawTailRanges },
             ), timing);
             snapshot = createRetrievalSnapshot({
                 phase: 'generation', prompt: result.prompt, tokens: result.estimatedTokens, diagnostics: result.retrievalDiagnostics,
@@ -352,7 +367,7 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
             };
             preparedInjection = prepareInjectionSnapshot({
                 chatKey: getChatKey(), world, scope: injectionScope(settings, context.maxContext),
-                sourceMessages, recentMessages: recent, snapshot, bridgeMetadata, retrievalKey,
+                sourceMessages, recentMessages: recent, snapshot, bridgeMetadata, retrievalKey, rawTailRanges,
             });
         }
         const rebuildMemory = (tokens, extra = {}) => buildMemoryPrompt(world, recent, tokens, chatKey, expandedTerms,
@@ -360,16 +375,18 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
                 invalidSourceRanges: findInvalidExtractionRanges(world, sourceMessages, chatKey),
                 includeSceneCheckpoint: getProcessingCoverage(world, sourceMessages).pending === 0,
                 includeStorySoFar: settings.storySoFarEnabled,
+                rawTailRange: rawTailRanges,
                 ...extra,
             });
         const chronicleTokens = () => chronicleSize(activeChronicleNodes(world, chatKey));
-        snapshot = await timeGenerationStep('CM: final context capacity', () => fitGenerationMemory({
-            snapshot, contextSize: Number(contextSize) || context.maxContext,
+        const fitMemory = candidate => timeGenerationStep('CM: final context capacity', () => fitGenerationMemory({
+            snapshot: candidate, contextSize: Number(contextSize) || context.maxContext,
             manager: context.mainApi === 'openai' ? promptManager : null,
             recentText: coreChat.slice(-4).map(message => `${message.name || ''}: ${message.mes || ''}`).join('\n\n'),
             countTokens: text => waitForGenerationTask(() => getTokenCountAsync(text), controller.signal),
             rebuild: rebuildMemory,
         }), timing);
+        snapshot = await fitMemory(snapshot);
         controller.signal.throwIfAborted();
         // The room for raw chat is measured beside the whole memory block:
         // Chronicle, scene checkpoint and every recalled record together, plus
@@ -380,10 +397,27 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
         let recallBudget = Number(snapshot?.injectionBudget?.tokens) || 0;
         let chronicleLimit = null;
         let memoryYields = 0;
+        // True once the kept raw messages match the ones memory was built for.
+        let rawTailSettled = !snapshot?.injection;
+        // A limit memory already yielded to stays in force while it is rebuilt.
+        const yieldedLimits = () => (chronicleLimit === null ? {} : { chronicleTokenLimit: chronicleLimit });
         for (let attempt = 0; attempt < 8 && snapshot?.injection; attempt++) {
             const probe = coreChat.slice();
             const fit = await timeGenerationStep('CM: raw history beside memory', () => reduceChatContext(probe, contextSize, abort, type,
                 { cachedOnly: true, memoryTokens: snapshot.injectionTokens, allowBlock: false }), timing);
+            // Beside this memory the request may drop a summarized message it
+            // kept a moment ago. That message's Digest belongs in memory again,
+            // so build for the messages actually kept: never twice, never lost.
+            const keptRanges = fit?.rawTailRanges?.length ? fit.rawTailRanges : null;
+            rawTailSettled = !fit || tailKey(keptRanges) === tailKey(rawTailRanges);
+            if (!rawTailSettled) {
+                rawTailRanges = keptRanges;
+                const rebuilt = await rebuildMemory(recallBudget, yieldedLimits());
+                const injectionTokens = await waitForGenerationTask(() => getTokenCountAsync(rebuilt.prompt, 0), controller.signal);
+                controller.signal.throwIfAborted();
+                snapshot = { ...snapshot, injection: rebuilt.prompt, injectionTokens, retrieval: rebuilt.retrievalDiagnostics };
+                continue;
+            }
             // No measurement (reduction off, cold memory) means unknown.
             if (!fit || fit.rawRoom === null || fit.uncoveredTokens <= fit.rawRoom) break;
             const deficit = Math.ceil((fit.uncoveredTokens - fit.rawRoom) * 1.2);
@@ -411,6 +445,16 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
             memoryYields++;
         }
         controller.signal.throwIfAborted();
+        // A reply never goes out with a gap. If memory could not be matched to
+        // the kept raw messages in time, it keeps every Digest instead:
+        // repeating a scene costs tokens, omitting one costs the story.
+        if (snapshot?.injection && !rawTailSettled) {
+            rawTailRanges = null;
+            const repeated = await rebuildMemory(recallBudget, yieldedLimits());
+            snapshot = await fitMemory({ ...snapshot, injection: repeated.prompt, injectionTokens: repeated.estimatedTokens,
+                retrieval: repeated.retrievalDiagnostics,
+                injectionBudget: { ...snapshot.injectionBudget, tokens: recallBudget || snapshot.injectionBudget?.tokens } });
+        }
         if (!injectionRefreshIsCurrent(refreshRevision) || chatKey !== getChatKey() || worldId !== getBoundWorldId()) {
             abort?.(true);
             return;
@@ -632,6 +676,7 @@ async function performInjectionRefresh(useRetrievalAssist, coverageMessages, rec
         chatKey, world, scope: injectionScope(settings, getContext().maxContext),
         sourceMessages, recentMessages: recent, snapshot: retrievalSnapshot, bridgeMetadata,
         retrievalKey: JSON.stringify([retrievalAssist.mode, [...semanticRanks], expandedTerms]),
+        rawTailRanges: Array.isArray(memoryPromptOptions.rawTailRange) ? memoryPromptOptions.rawTailRange : null,
     });
     updateRuntime({
         lastInjection: prompt,
@@ -711,11 +756,14 @@ function scheduleInjectionRefresh() {
             const previewChat = roleplaySourceMessages(context.chat || [], 'normal')
                 .map((message, index) => ({ ...message, index }));
             // A preview only prepares a snapshot: report an unfitting remainder, never refuse.
-            await reduceChatContext(previewChat, context.maxContext, null, 'normal', { allowBlock: false });
+            const previewFit = await reduceChatContext(previewChat, context.maxContext, null, 'normal', { allowBlock: false });
             if (isGenerating() || generationInjectionRunning || getChatKey() !== preparationChatKey) return;
             // Keep a self-contained prepared prompt: the next appended turn
             // can move the raw-tail boundary before this snapshot is reused.
-            await refreshInjection(false, readiness.sourceMessages, readiness.recentMessages);
+            // Memory leaves out what this raw tail already says; a reply that
+            // keeps different raw messages rebuilds it for those.
+            await refreshInjection(false, readiness.sourceMessages, readiness.recentMessages,
+                { rawTailRange: Array.isArray(previewFit?.rawTailRanges) ? previewFit.rawTailRanges : null });
         } catch (error) {
             if (isRoleplayBlockingError(error)) {
                 clearPromptManagerInjection(promptManager);

@@ -8,6 +8,8 @@ import { mapContextMessages } from '../extension/context-message-map.js';
 import { canReduceContext } from '../extension/reduction-policy.js';
 import { tailPolicy } from '../extension/tail-policy.js';
 import { asRoleplayBlockingError, isRoleplayBlockingError } from '../extension/generation-policy.js';
+import { buildMemoryPrompt } from '../extension/retrieval.js';
+import { syncChronicleBase } from '../extension/chronicle.js';
 
 const source = readFileSync(new URL('../extension/context-reducer.js', import.meta.url), 'utf8')
     .replace(/\r\n?/gu, '\n').replace(/^import .*\n/gmu, '').replace(/^export /gmu, '');
@@ -124,4 +126,82 @@ test('an unmeasured prompt never squeezes or refuses, and the memory block is sw
     assert.equal(context.rawHistoryRoom(60000), null);
     swap.context.promptManager.serviceSettings.openai_max_tokens = 0;
     assert.equal(swap.context.rawHistoryRoom(60000), 60000 - (52000 - 2600 - 100) - 3000);
+});
+
+// The reducer runs in its own realm, so compare its runs by value.
+const runs = result => JSON.stringify(result.rawTailRanges);
+
+test('reduction reports the exact run of raw chat that memory may leave out', async () => {
+    // An edited older message stays raw, but no memory cites it any more, so it
+    // does not widen the run of summarized messages the request still sends.
+    const { context, chat } = fixture({ changed: true });
+    const core = chat.map((message, index) => ({ ...message, index }));
+    const result = await context.reduceChatContext(core, 60000, null, 'normal', { cachedOnly: true });
+    assert.equal(runs(result), '[{"from":8,"to":11}]');
+    assert.equal(result.rawTailRange.from, 8);
+    assert.equal(result.rawTailRange.to, 11);
+});
+
+test('a summarized message dropped for room leaves the run, not the span', async () => {
+    const { context, chat } = measuredFixture(60);
+    const core = chat.map((message, index) => ({ ...message, index }));
+    const result = await context.reduceChatContext(core, 60000, null, 'normal', { cachedOnly: true });
+    assert.deepEqual(core.map(message => message.index), [9, 10, 11]);
+    // Message 8 is no longer sent, yet the span still reaches back to it.
+    assert.equal(result.rawTailRange.from, 8);
+    assert.equal(result.rawTailRange.to, 11);
+    // Its Digest belongs in memory, so the run starts after it.
+    assert.equal(runs(result), '[{"from":9,"to":11}]');
+});
+
+test('with reduction off, every sent message is raw and a hidden message does not split the run', async () => {
+    const { context, chat } = fixture();
+    context.getSettings = () => ({ enabled: true, contextReductionEnabled: false });
+    // SillyTavern hides a message by marking it system. Memory never cites it,
+    // so the raw chat around it is still one unbroken run.
+    const full = [...chat.slice(0, 9), { ...chat[9], is_system: true, mes: 'Hidden narration.' }, ...chat.slice(9)];
+    context.getContext = () => ({ chat: full, maxContext: 60000 });
+    const sent = full.filter(message => !message.is_system);
+    const untouched = await context.reduceChatContext([...sent], 60000, null, 'normal', { cachedOnly: true });
+    assert.equal(sent.length, 12);
+    assert.equal(runs(untouched), '[{"from":0,"to":12}]');
+});
+
+test('a kept message inside the tail does not split the run', async () => {
+    const { context, chat } = fixture();
+    // An empty message is never part of the token-budgeted tail, yet the
+    // request sends it like any other, so the raw chat stays one run.
+    chat[10].mes = '';
+    const core = chat.map((message, index) => ({ ...message, index }));
+    const result = await context.reduceChatContext(core, 60000, null, 'normal', { cachedOnly: true });
+    assert.deepEqual(core.map(message => message.index), [7, 8, 9, 10, 11]);
+    assert.equal(runs(result), '[{"from":7,"to":11}]');
+});
+
+test('memory built from a real reduction repeats no raw scene and omits no dropped one', async () => {
+    const { context, chat } = measuredFixture(60);
+    const core = chat.map((message, index) => ({ ...message, index }));
+    const result = await context.reduceChatContext(core, 60000, null, 'normal', { cachedOnly: true });
+    const world = { id: 'world-a', entities: [], facts: [], states: [], relationships: [], events: [], threads: [], backgrounds: [], chronicle: [],
+        capsules: [
+            { id: 'd0', chatKey: 'chat-a', from: 0, to: 7, title: 'Arrival', chronicleText: 'DIGEST_OLD The party arrived at the gate.' },
+            // Message 8 was summarized, then dropped from this request for room.
+            { id: 'd1', chatKey: 'chat-a', from: 8, to: 8, title: 'Squeeze', chronicleText: 'DIGEST_DROPPED The gate closed behind them.' },
+        ] };
+    syncChronicleBase(world);
+    const exchange = [{ is_user: true, mes: 'What happened at the gate?' }];
+    const prompt = ranges => buildMemoryPrompt(world, exchange, 5000, 'chat-a', [], undefined, new Map(), { rawTailRange: ranges }).prompt;
+    const measured = prompt(result.rawTailRanges);
+    // Messages 0–7 are hidden, so their Digest must be sent.
+    assert.match(measured, /DIGEST_OLD/);
+    // Message 8 was dropped too: leaving its Digest out as "raw chat" would
+    // lose the scene. The span alone would wrongly have treated it as raw.
+    assert.match(measured, /DIGEST_DROPPED/);
+    assert.doesNotMatch(prompt(result.rawTailRange), /DIGEST_DROPPED/);
+    // A Digest that lies wholly inside the raw run is not repeated.
+    world.capsules.push({ id: 'd2', chatKey: 'chat-a', from: 9, to: 11, title: 'Raw', chronicleText: 'DIGEST_RAW Still standing at the gate.' });
+    syncChronicleBase(world);
+    const complete = prompt(result.rawTailRanges);
+    assert.match(complete, /DIGEST_DROPPED/);
+    assert.doesNotMatch(complete, /DIGEST_RAW/);
 });

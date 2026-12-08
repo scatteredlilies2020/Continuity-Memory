@@ -239,6 +239,23 @@ test('relationship retrieval is neutral and puts its description before type and
     assert.match(selections(result, 'Relationships')[0].label, /Lucas Alcazar ↔ Darth Segundus/);
 });
 
+test('a relationship row names its pair once instead of repeating it inside the description', () => {
+    const target = world({
+        relationships: [{
+            id: 'toska-caelen', from: 'Toska', to: 'Caelen Veyr', kind: 'Jedi Master and Padawan', status: 'grieving',
+            dynamic: 'Relationship between Caelen Veyr and Toska: Toska was his Padawan and remains loyal to his memory.',
+        }],
+    });
+    const result = buildMemoryPrompt(target, user('Toska mourns Caelen Veyr.'), 3000);
+    assert.match(result.prompt, /Toska ↔ Caelen Veyr: Description: Toska was his Padawan and remains loyal to his memory\. Type: Jedi Master and Padawan\. Status: grieving\./);
+    // Only the repeated opening goes; the stored description is untouched.
+    assert.equal(target.relationships[0].dynamic, 'Relationship between Caelen Veyr and Toska: Toska was his Padawan and remains loyal to his memory.');
+    // An opening that names someone else is information, not repetition.
+    const other = world({ relationships: [{ id: 'elsewhere', from: 'Ann', to: 'Bo', kind: 'ally', status: 'steady',
+        dynamic: 'Relationship between Ann and Bob: they met.' }] });
+    assert.match(buildMemoryPrompt(other, user('Ann and Bo meet.'), 3000).prompt, /Ann ↔ Bo: Description: Relationship between Ann and Bob: they met\./);
+});
+
 test('one multiword addressee does not retrieve every speaker address', () => {
     const target = world({
         facts: [

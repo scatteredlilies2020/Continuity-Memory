@@ -100,6 +100,19 @@ test('prompt references stay unambiguous across chats without rewriting storage 
     assert.equal(compactPromptProvenance('Digest-aaaaaaaa-0-79', target, 'chat'), 'Digest-aaaaaaaa-0-79');
 });
 
+test('a supporting row cites its source range once, not again as its own anchor', () => {
+    const target = world();
+    target.capsules = [{ chatKey: 'chat', from: 0, to: 7, temporal: { anchorId: 'Digest-aaaaaaaa-0-7' } }];
+    // The row was observed in messages 0–7 and is anchored to that same Digest.
+    const twice = '[Historical observation — chat messages 0–7; relative to Digest-aaaaaaaa-0-7; reported] Clamp: cool overnight.';
+    assert.equal(compactPromptProvenance(twice, target, 'chat'), '[Historical observation — this chat messages 0–7; reported] Clamp: cool overnight.');
+    // An anchor that is not the cited range still says what the row is relative to.
+    const elsewhere = '[Historical observation — chat messages 8–15; relative to Digest-aaaaaaaa-0-7; reported] Clamp.';
+    assert.equal(compactPromptProvenance(elsewhere, target, 'chat'), '[Historical observation — this chat messages 8–15; relative to this chat messages 0–7; reported] Clamp.');
+    // Wording outside such rows is left alone.
+    assert.equal(compactPromptProvenance('tomorrow (relative to Digest-aaaaaaaa-0-7)', target, 'chat'), 'tomorrow (relative to this chat messages 0–7)');
+});
+
 test('compact prompt formatting leaves canonical embedding documents and temporal scope intact', () => {
     const target = world();
     target.capsules = [{ id: 'c', chatKey: 'chat', from: 0, to: 7, temporal: { anchorId: 'Digest-aaaaaaaa-0-7' } }];

@@ -18,5 +18,19 @@ export function compactPromptProvenance(prompt, world, chatKey) {
     if (!identifiers.length) return prompt;
     const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const patterns = identifiers.map(id => escape(id) + (labels.has(id) ? '(?= messages [0-9])' : '(?![\\w-])'));
-    return String(prompt).replace(new RegExp(patterns.join('|'), 'g'), value => replacements.get(value));
+    const resolved = String(prompt).replace(new RegExp(patterns.join('|'), 'g'), value => replacements.get(value));
+    // A supporting row cites the range it was observed in. When its Digest
+    // anchor resolves to that same range, "relative to" only repeats it.
+    return resolved.replace(/\[Historical observation — ([^\]\n]*)\]/gu, (match, inner) => {
+        const stated = new Set();
+        const parts = inner.split('; ').filter(part => {
+            const reference = /^relative to (.+)$/u.exec(part);
+            if (!reference) {
+                stated.add(part);
+                return true;
+            }
+            return !reference[1].split(' … ').every(label => stated.has(label));
+        });
+        return parts.length === inner.split('; ').length ? match : `[Historical observation — ${parts.join('; ')}]`;
+    });
 }

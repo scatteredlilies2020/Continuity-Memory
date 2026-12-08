@@ -55,6 +55,17 @@ test('prepared memory cannot cross chat, world, revision, settings, or context b
     ]) assert.equal(readyInjectionSnapshot(prepared, { ...input, ...change }), null);
 });
 
+test('prepared memory cannot cross a change in which raw messages the request keeps', () => {
+    const ranges = [{ from: 8, to: 15 }];
+    const bound = prepareInjectionSnapshot({ chatKey: 'chat-a', world, scope, sourceMessages, recentMessages: chat, snapshot, rawTailRanges: ranges });
+    assert.equal(readyInjectionSnapshot(bound, { ...input, rawTailRanges: ranges }), bound.snapshot);
+    for (const other of [null, [], [{ from: 10, to: 15 }], [{ from: 8, to: 15 }, { from: 24, to: 31 }]]) {
+        assert.equal(readyInjectionSnapshot(bound, { ...input, rawTailRanges: other }), null, JSON.stringify(other));
+    }
+    // No kept raw messages and an empty list mean the same thing.
+    assert.equal(readyInjectionSnapshot(prepared, { ...input, rawTailRanges: [] }), prepared.snapshot);
+});
+
 const indexSource = readFileSync(new URL('../extension/index.js', import.meta.url), 'utf8');
 const interceptorSource = indexSource.slice(indexSource.indexOf('globalThis.continuityMemoryGenerateInterceptor ='),
     indexSource.indexOf('async function prepareRoleplayGeneration'));
@@ -514,4 +525,114 @@ test('failed deletion repair cannot release stale mandatory memory', async () =>
     assert.equal(fixture.applied.length, 0);
     assert.equal(fixture.lookups.length, 0);
     assert.match(fixture.context.runtime.lastError, /Source mutation repair failed/);
+});
+
+// Raw chat that a request still sends is the best account of itself: memory
+// must not retell it, yet must keep the Digest of any summarized message the
+// request drops. Both are decided by what the request keeps.
+function measuredRawTail(fixture, rangesForRoom) {
+    const measures = [];
+    fixture.context.reduceChatContext = async (_chat, _size, _abort, _type, options) => {
+        measures.push(options);
+        return { rawTailRanges: rangesForRoom(options), rawRoom: 40000, uncoveredTokens: 10 };
+    };
+    return measures;
+}
+
+test('a reply measures the raw chat it keeps before selecting memory, from cached counts', async () => {
+    const fixture = interceptorFixture(null, chat, { mode: 'local' });
+    const rawTailRanges = [{ from: 8, to: 15 }];
+    const measures = measuredRawTail(fixture, () => rawTailRanges);
+    const builds = [];
+    fixture.context.buildMemoryPrompt = (_world, _recent, _budget, _key, _terms, _instruction, _ranks, options) => {
+        builds.push(options);
+        return { prompt: 'Memory without the scenes still sent as raw chat.', estimatedTokens: 10 };
+    };
+    await fixture.run([...chat], 60000, null, 'normal');
+    // Measured before memory is selected, without waiting for the memory block's size.
+    assert.equal(measures[0].cachedOnly, true);
+    assert.equal(measures[0].memoryTokens, undefined);
+    assert.deepEqual(builds.map(options => options.rawTailRange), [rawTailRanges]);
+    assert.deepEqual(fixture.applied, ['Memory without the scenes still sent as raw chat.']);
+    assert.deepEqual(fixture.context.preparedInjection.rawTailRanges, rawTailRanges);
+});
+
+test('memory prepared for other raw messages is rebuilt, and reused only for the same ones', async () => {
+    const ranges = [{ from: 8, to: 15 }];
+    for (const [preparedRanges, reused] of [[[{ from: 16, to: 23 }], false], [null, false], [ranges, true]]) {
+        const cache = prepareInjectionSnapshot({ chatKey: 'chat-a', world, scope, sourceMessages, recentMessages: chat, snapshot,
+            retrievalKey: JSON.stringify(['embedding-hybrid', [], []]), rawTailRanges: preparedRanges });
+        const fixture = interceptorFixture(cache, chat);
+        measuredRawTail(fixture, () => ranges);
+        await fixture.run([...chat], 60000, null, 'normal');
+        assert.equal(fixture.selections.length, reused ? 0 : 1, JSON.stringify(preparedRanges));
+        assert.equal(fixture.context.runtime.lastGenerationRetrieval.prepared, reused);
+    }
+});
+
+test('memory regains the Digest of a summarized message the request drops for room', async () => {
+    const fixture = interceptorFixture(null, chat, { mode: 'local' });
+    const besideNoMemory = [{ from: 8, to: 15 }];
+    const besideMemory = [{ from: 12, to: 15 }];
+    measuredRawTail(fixture, options => (options.memoryTokens ? besideMemory : besideNoMemory));
+    const builds = [];
+    fixture.context.buildMemoryPrompt = (...args) => {
+        builds.push(args[7].rawTailRange);
+        return { prompt: `Memory ${builds.length}.`, estimatedTokens: 10 };
+    };
+    await fixture.run([...chat], 60000, null, 'normal');
+    // Once for what the request keeps beside no memory, then again once the
+    // memory block itself pushes messages 8–11 out of the prompt.
+    assert.deepEqual(builds, [besideNoMemory, besideMemory]);
+    assert.deepEqual(fixture.applied, ['Memory 2.']);
+});
+
+test('a reply never omits a Digest: if the kept messages keep changing, memory keeps every Digest', async () => {
+    const fixture = interceptorFixture(null, chat, { mode: 'local' });
+    let probes = 0;
+    measuredRawTail(fixture, options => [{ from: options.memoryTokens ? 8 + ++probes : 8, to: 15 }]);
+    const builds = [];
+    fixture.context.buildMemoryPrompt = (...args) => {
+        builds.push(args[7].rawTailRange);
+        return { prompt: 'Memory.', estimatedTokens: 10 };
+    };
+    await fixture.run([...chat], 60000, null, 'normal');
+    // Selected once, rebuilt for each of eight measurements, then settled on
+    // every Digest: repeating a scene costs tokens, omitting one costs the story.
+    assert.equal(builds.length, 10);
+    assert.equal(builds[0][0].from, 8);
+    assert.equal(builds.at(-1), null);
+    assert.deepEqual(fixture.applied, ['Memory.']);
+});
+
+test('an unmeasurable request selects memory once without repeating the attempt', async () => {
+    const fixture = interceptorFixture(null, chat, { mode: 'local' });
+    // Reduction off or a cold prompt reports nothing: nothing is known to be raw.
+    fixture.context.reduceChatContext = async () => undefined;
+    await fixture.run([...chat], 60000, null, 'normal');
+    assert.equal(fixture.selections.length, 1);
+    assert.deepEqual(fixture.applied, ['Current 3: Remember the red key.']);
+});
+
+test('a Chronicle limit memory already yielded to stays in force while it is rebuilt for kept messages', async () => {
+    const fixture = interceptorFixture(null, chat, { mode: 'local' });
+    fixture.context.chronicleSize = () => 0;
+    fixture.context.activeChronicleNodes = () => [];
+    const first = [{ from: 8, to: 15 }];
+    const later = [{ from: 12, to: 15 }];
+    let probes = 0;
+    // Unsummarized messages need room on every probe; the kept set changes on the second.
+    fixture.context.reduceChatContext = async (_chat, _size, _abort, _type, options) => ({
+        rawTailRanges: options.memoryTokens && probes++ >= 1 ? later : first, rawRoom: 1000, uncoveredTokens: 1_000_000 });
+    const builds = [];
+    fixture.context.buildMemoryPrompt = (...args) => {
+        builds.push({ range: args[7].rawTailRange, limit: args[7].chronicleTokenLimit });
+        return { prompt: 'Memory.', estimatedTokens: 10 };
+    };
+    await fixture.run([...chat], 60000, null, 'normal');
+    // Selected, yielded for room, then rebuilt for the narrower kept messages.
+    assert.equal(builds.length, 3);
+    assert.deepEqual(builds[1], { range: first, limit: 0 });
+    assert.deepEqual(builds[2], { range: later, limit: 0 });
+    assert.deepEqual(fixture.applied, ['Memory.']);
 });
