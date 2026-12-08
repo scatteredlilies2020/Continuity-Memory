@@ -367,7 +367,9 @@ function truncatedPortableHarness() {
     h.scope.getContext().chat.splice(0, 3, ...chat.slice(0, 31));
     const world = { ...structuredClone(h.original), sources: {}, extractions: [], facts: [] };
     for (let from = 0; from < 32; from += 8) {
-        mergeExtraction(world, { entities: [], facts: [], sceneCapsule: {
+        // A structured record per batch: the vector-hash assertions below must
+        // hold for searchable records, since Digests are never indexed.
+        mergeExtraction(world, { entities: [], facts: [{ id: `fact-batch-${from}`, subject: `Guide of batch ${from}`, predicate: 'keeps', value: 'a ledger.' }], sceneCapsule: {
             title: `Part ${from}`, opening: `Verified narrative for batch ${from}.`, beats: [], closing: '',
         } }, { chatKey: 'chat', from, to: from + 7, allowStateUpdates: true,
             messageFingerprints: messages.slice(from, from + 8).map(message => ({ index: message.index, fingerprint: fingerprintMessage(message) })),
