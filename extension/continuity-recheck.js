@@ -1,8 +1,8 @@
-import { describeMemoryEdit, applyManualMemoryEdit, memoryEditTarget } from './memory-edit.js?historical-recall=1';
+import { describeMemoryEdit, applyManualMemoryEdit, memoryEditTarget } from './memory-edit.js?historical-recall=1&auto-capacity=1';
 import { supportingRecords } from './supporting-memories.js?v=0.15.0-testing.30&historical-recall=1';
 import { fingerprintMessage } from './message-digest.js?v=0.15.0-testing.30';
 import { splitScenarioNotes } from './extraction-context.js?v=0.15.0-testing.37&chronicle-summary-recovery=1';
-import { refreshChronicleStory } from './chronicle.js';
+import { refreshChronicleStory } from './chronicle.js?auto-capacity=1';
 import { digestNarrativeIssue } from './digest-repair.js';
 import { isCopiedStatusPanel } from './status-panel.js';
 

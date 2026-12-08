@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { activeChronicleNodes, addChroniclePromotion, chronicleAllowance, chronicleCompressionGuide, chronicleContextShare, chronicleSize, chronicleSourceBudget, chronicleTokenBudget, chronicleTokenTarget, nextChroniclePromotion, renderChronicleFrontier, validateChronicleCompression } from '../extension/chronicle.js';
+import { AUTOMATIC_CHRONICLE_NODE_TOKENS, activeChronicleNodes, addChroniclePromotion, chronicleAllowance, chronicleCompressionGuide, chronicleContextShare, chronicleLayerCapacity, chronicleSize, chronicleSourceBudget, chronicleTokenBudget, chronicleTokenTarget, nextChroniclePromotion, normalizeChronicleLayerCapacity, renderChronicleFrontier, validateChronicleCompression } from '../extension/chronicle.js';
 import { chronicleProseOutputTokens, chronicleRetrySources, isChronicleTruncationError, retryChroniclePromotion } from '../extension/chronicle-retry.js';
 import { buildMemoryPrompt } from '../extension/retrieval.js';
 
@@ -229,6 +229,63 @@ test('a promotion is sized by source text, not a fixed count', () => {
     // Capacity overflow uses the same sizing.
     const tiny = { chronicle: Array.from({ length: 25 }, (_, i) => ({ id: 't' + i, level: 0, from: i, to: i, chatKey: 'chat', childIds: [], text: 'Short entry ' + i })) };
     assert.equal(nextChroniclePromotion(tiny, {}).length, 10);
+});
+
+test('nodes per layer can follow the context instead of a fixed count', () => {
+    // The stored value: 0 asks for automatic, 8-100 is fixed, anything else is the default.
+    assert.equal(normalizeChronicleLayerCapacity(undefined), 24);
+    assert.equal(normalizeChronicleLayerCapacity(''), 24);
+    assert.equal(normalizeChronicleLayerCapacity('   '), 24);
+    assert.equal(normalizeChronicleLayerCapacity('abc'), 24);
+    assert.equal(normalizeChronicleLayerCapacity(-5), 24);
+    assert.equal(normalizeChronicleLayerCapacity(0), 0);
+    assert.equal(normalizeChronicleLayerCapacity('0'), 0);
+    assert.equal(normalizeChronicleLayerCapacity(3), 8);
+    assert.equal(normalizeChronicleLayerCapacity(40.4), 40);
+    assert.equal(normalizeChronicleLayerCapacity(500), 100);
+    // The default stays a fixed 24: nothing changes for anyone who never touches the setting.
+    assert.equal(chronicleLayerCapacity({}), 24);
+    assert.equal(chronicleLayerCapacity({ contextSize: 200000 }), 24);
+    assert.equal(chronicleLayerCapacity({ chronicleLayerCapacity: 24, contextSize: 200000 }), 24);
+    // Automatic spends the Chronicle's own share, at about 600 tokens per Digest.
+    assert.equal(AUTOMATIC_CHRONICLE_NODE_TOKENS, 600);
+    assert.equal(chronicleLayerCapacity({ chronicleLayerCapacity: 0 }), 24, 'no context size to scale from');
+    for (const [contextSize, nodes] of [[32000, 16], [60000, 30], [128000, 64], [1000000, 100]]) {
+        assert.equal(chronicleLayerCapacity({ chronicleLayerCapacity: 0, contextSize }), nodes, String(contextSize));
+    }
+    // The share the user chose is respected, and the floor still applies.
+    assert.equal(chronicleLayerCapacity({ chronicleLayerCapacity: 0, contextSize: 32000, chronicleContextShare: 60 }), 32);
+    assert.equal(chronicleLayerCapacity({ chronicleLayerCapacity: 0, contextSize: 4000, chronicleContextShare: 10 }), 8);
+});
+
+test('an automatic capacity governs promotion exactly like a fixed one', () => {
+    const tiny = count => ({ chronicle: Array.from({ length: count }, (_, i) => ({ id: 't' + i, level: 0, from: i, to: i, chatKey: 'chat', childIds: [], text: 'Short entry ' + i })) });
+    const automatic = { chronicleLayerCapacity: 0, contextSize: 32000 };
+    assert.equal(chronicleLayerCapacity(automatic), 16);
+    // A layer filled to its automatic size promotes nothing; one more entry does.
+    assert.equal(nextChroniclePromotion(tiny(16), automatic), null);
+    assert.equal(nextChroniclePromotion(tiny(17), automatic).length, 10);
+    // The same history under the default count is still far from promotion.
+    assert.equal(nextChroniclePromotion(tiny(17), { contextSize: 32000 }), null);
+    // A small context cannot hold ten children, so a promotion never exceeds the layer.
+    const small = { chronicleLayerCapacity: 0, contextSize: 4000, chronicleContextShare: 10 };
+    assert.equal(chronicleLayerCapacity(small), 8);
+    assert.equal(nextChroniclePromotion(tiny(9), small).length, 8);
+    // Without a context size, automatic means the default count.
+    assert.equal(nextChroniclePromotion(tiny(24), { chronicleLayerCapacity: 0 }), null);
+    assert.ok(nextChroniclePromotion(tiny(25), { chronicleLayerCapacity: 0 }));
+});
+
+test('the layer size accepts 0 for automatic and says what it does', () => {
+    const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
+    assert.match(html, /id="continuity_chronicle_capacity"[^>]*min="0" max="100"/);
+    assert.match(html, /Nodes allowed per layer[\s\S]{0,700}?0 sets the count from the context/u);
+    const ui = readFileSync(new URL('../extension/ui.js', import.meta.url), 'utf8');
+    // A typed 0 is kept, and the promotion size is capped by the size in effect.
+    assert.match(ui, /'#continuity_chronicle_capacity', 'chronicleLayerCapacity', normalizeChronicleLayerCapacity, scheduleChronicleMaintenance/u);
+    assert.match(ui, /const capacity = chronicleLayerCapacity\(\{ \.\.\.getSettings\(\), contextSize: getContext\(\)\.maxContext \}\);/u);
+    // Automatic is opt-in: the shipped default is unchanged.
+    assert.match(readFileSync(new URL('../extension/settings.js', import.meta.url), 'utf8'), /chronicleLayerCapacity: 24,/u);
 });
 
 test('size pressure compresses only as much as the overshoot needs', () => {

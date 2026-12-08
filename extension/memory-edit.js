@@ -1,5 +1,5 @@
-import { applyCorrectionProposal } from './memory-correction.js?historical-recall=1';
-import { chronicleTextFromCapsule, refreshChronicleStory } from './chronicle.js';
+import { applyCorrectionProposal } from './memory-correction.js?historical-recall=1&auto-capacity=1';
+import { chronicleTextFromCapsule, refreshChronicleStory } from './chronicle.js?auto-capacity=1';
 import { assertChronicleNarrative } from './chronicle-validation.js';
 import { entityProfile, formatEntityProfile, PROFILE_FIELDS } from './entity-profile.js';
 import { supportingHistory, supportingIdentity, supportingRecords } from './supporting-memories.js?v=0.15.0-testing.30&historical-recall=1';

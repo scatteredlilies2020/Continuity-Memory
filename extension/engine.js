@@ -8,7 +8,7 @@ import { ConnectionManagerRequestService } from '/scripts/extensions/shared.js';
 import { resolveMemoryPrefill, prepareMemoryRequest, sendMemoryProfileRequest, prepareDetachedPrefills, generateEndpointMemory } from './preset-prefill-host.js?pending-recovery=1&historical-recall=1&events-rule=1';
 import { memoryRequestMessages, responseWithPrefill, decodeMemoryResponse, memoryWireRequest } from './preset-prefill.js';
 import { oai_settings, openai_setting_names, openai_settings, proxies } from '/scripts/openai.js';
-import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1&library-read-timeout=1';
+import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1&library-read-timeout=1&auto-capacity=1';
 import { analyzeBranchDivergence, analyzeCoverage, analyzeTailRollback, EXTRACTION_VERSION } from './coverage.js';
 import { isRateLimitError, isTransientApiError } from './errors.js?network-retry=1';
 import { collectFingerprintMessages, collectMemoryEligibleMessages, findChangedExtractions, fingerprintMessage } from './message-digest.js?v=0.15.0-testing.30';
@@ -17,15 +17,15 @@ import { CHRONICLE_PROSE_FORMAT, CHRONICLE_PROSE_SYSTEM, normalizeChronicleProse
 import { validateChronicleProvenance, validateExtractionProvenance, chronicleProvenanceSources } from './chronicle-provenance.js';
 import { captureScenarioContext } from './scenario-context.js';
 import { completeDigestMessages, latestCompleteDigestMessageIndex, digestStabilityRepairFrom, DIGEST_STABILITY_BUFFER_MESSAGES, partitionDigestStabilityBuffer, partitionPendingDigestMessages, resolveDigestGroupSize, selectAutomaticDigestMessages } from './digest-policy.js';
-import { applyCorrectionProposal, augmentCorrectionChronology, correctionDigestSources, selectCorrectionContext, validateCorrectionProposal } from './memory-correction.js?historical-recall=1';
-import { applyManualMemoryEdit } from './memory-edit.js?historical-recall=1';
+import { applyCorrectionProposal, augmentCorrectionChronology, correctionDigestSources, selectCorrectionContext, validateCorrectionProposal } from './memory-correction.js?historical-recall=1&auto-capacity=1';
+import { applyManualMemoryEdit } from './memory-edit.js?historical-recall=1&auto-capacity=1';
 import { resolveCorrectionResponseTokens } from './correction-policy.js?pending-recovery=1';
 import { EXTRACTION_OUTPUT_RECOVERY_GUIDE, isAdaptiveExtractionSplitError, isExplicitExtractionOutputLimitError, processAdaptiveExtractionChunks } from './extraction-recovery.js?v=0.15.0-testing.30&output-recovery=1';
 import { requestExtractionReview } from './extraction-review.js';
 import { assertReviewedMemoryContent } from './review-content.js';
 import { parseJsonResponse } from './json-response.js';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
-import { addDerivedChronicle, freshResetResiduals, getLatestDigestUndoStatus as inspectLatestDigestUndo, mergeExtraction, promoteStoredTailSnapshot, removeChatContributions, replaceExtraction, resetWorldHierarchy, resetWorldMemory, restoreRetainedReplayRecords, undoLatestDigestExtraction } from './memory-model.js?historical-recall=1&stored-replay=1&digest-narrative=1&profile-owner=2';
+import { addDerivedChronicle, freshResetResiduals, getLatestDigestUndoStatus as inspectLatestDigestUndo, mergeExtraction, promoteStoredTailSnapshot, removeChatContributions, replaceExtraction, resetWorldHierarchy, resetWorldMemory, restoreRetainedReplayRecords, undoLatestDigestExtraction } from './memory-model.js?historical-recall=1&stored-replay=1&digest-narrative=1&profile-owner=2&auto-capacity=1';
 import { extractionResponseTokens, memoryResponseTokens, resolveMemoryResponseTokens } from './memory-response-policy.js?pending-recovery=1&output-recovery=2';
 import { outputTokenPayload } from './model-compatibility.js?v=0.15.0-testing.30';
 import { authoritativeMetaBoundaries, formatExtractionMessages, inWorldSourceEvidence, precedingUserAttributionContext } from './extraction-context.js?v=0.15.0-testing.37&chronicle-summary-recovery=1';
@@ -45,12 +45,12 @@ import { stableStoryMessages } from './story-cadence.js?v=0.15.0-testing.30';
 import { compileRollingStorySnapshot } from './story-snapshot.js?v=0.15.0-testing.30';
 import { planStoryMutationRecovery } from './story-checkpoints.js?v=0.15.0-testing.30';
 import { DIRECT_PROFILE_ID } from './direct-profile.js?v=0.15.0-testing.30';
-import { nextChroniclePromotion, chronicleCompressionGuide, validateChronicleCompression, chronicleSize } from './chronicle.js';
+import { nextChroniclePromotion, chronicleCompressionGuide, validateChronicleCompression, chronicleSize } from './chronicle.js?auto-capacity=1';
 import { chronicleOutputBudgetRejected, chronicleProseOutputTokens, chronicleProseRetryFeedback, chronicleRetrySources, isChronicleTruncationError, retryChroniclePromotion } from './chronicle-retry.js?pending-recovery=1&failure-reason=1&adaptive=1&prose-promotion=1';
-import { requestContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1&recap-budget=1';
+import { requestContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1&recap-budget=1&auto-capacity=1';
 import { retryConnection, waitForConnection } from './connection-retry.js?pending-recovery=1&network-retry=1';
 import { randomUuid } from './uuid.js';
-import { RECHECK_PROMPT, RECHECK_SCHEMA, recheckSourceSignature, runContinuityRecheck, applyContinuityRecheck } from './continuity-recheck.js';
+import { RECHECK_PROMPT, RECHECK_SCHEMA, recheckSourceSignature, runContinuityRecheck, applyContinuityRecheck } from './continuity-recheck.js?auto-capacity=1';
 
 
 const extractionJsonSchema = Object.freeze({

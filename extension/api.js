@@ -1,5 +1,5 @@
 import { getRequestHeaders } from '/script.js';
-import { createFileStorageApi } from './file-storage.js?v=0.15.0-testing.30&stored-identity=1';
+import { createFileStorageApi } from './file-storage.js?v=0.15.0-testing.30&stored-identity=1&auto-capacity=1';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
 import { localRequest } from './local-request.js?pending-recovery=1';
 

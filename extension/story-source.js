@@ -1,4 +1,4 @@
-import { CHRONICLE_VERSION } from './chronicle.js';
+import { CHRONICLE_VERSION } from './chronicle.js?auto-capacity=1';
 
 export const STORY_SOURCE_DIGEST = 'digest';
 export const STORY_SOURCE_RAW = 'raw';

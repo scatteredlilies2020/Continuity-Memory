@@ -1,7 +1,7 @@
 import { alignWorldToChat, fingerprintMessage } from './message-digest.js?v=0.15.0-testing.30';
 import { digestStabilityRepairFrom } from './digest-policy.js';
-import { mergeExtraction, removeChatContributions, restoreRetainedReplayRecords } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2';
-import { refreshChronicleStory } from './chronicle.js';
+import { mergeExtraction, removeChatContributions, restoreRetainedReplayRecords } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2&auto-capacity=1';
+import { refreshChronicleStory } from './chronicle.js?auto-capacity=1';
 
 function remapWorldChatKey(world, from, to) {
     const remapped = structuredClone(world);

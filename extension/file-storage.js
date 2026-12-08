@@ -1,8 +1,8 @@
 import { ARCHIVE_SHARDS, COMPACT_STORAGE_VERSION, compactWorldStorage, restoreWorldStorage } from './storage-compaction.js';
 import { unsupportedStorageVersion } from './legacy-support.js';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
-import { discardLegacyStorySnapshots } from './story-source.js';
-import { syncChronicleBase } from './chronicle.js';
+import { discardLegacyStorySnapshots } from './story-source.js?auto-capacity=1';
+import { syncChronicleBase } from './chronicle.js?auto-capacity=1';
 
 const SCHEMA_VERSION = 12;
 const STORAGE_VERSION = 2;

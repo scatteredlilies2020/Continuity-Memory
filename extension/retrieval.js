@@ -21,7 +21,7 @@ import { anchoredRelativeText, anchoredStoryTime } from './temporal-anchors.js';
 import { retrievalMessageText } from './retrieval-query.js?v=0.15.0-testing.30';
 import { compactPromptProvenance } from './prompt-provenance.js?v=0.15.0-testing.30&raw-tail-recall=1';
 import { formatEntityProfile } from './entity-profile.js';
-import { activeChronicleNodes, chronicleAllowance, renderChronicleFrontier } from './chronicle.js';
+import { activeChronicleNodes, chronicleAllowance, renderChronicleFrontier } from './chronicle.js?auto-capacity=1';
 import { recordHasCopiedStatusPanel } from './status-panel.js';
 
 const CHRONICLE_OMITTED_NOTE = 'Older Chronicle entries are left out of this reply so the latest messages fit; saved memory is unchanged.\n';

@@ -1,6 +1,6 @@
 import { retainSupportingHistory } from './supporting-memories.js?v=0.15.0-testing.30&historical-recall=1';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
-import { validateContinuationDialogue, validateContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1&recap-budget=1';
+import { validateContinuationDialogue, validateContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1&recap-budget=1&auto-capacity=1';
 
 export const CONTINUATION_PACKAGE_KIND = 'continuity-arc-handoff';
 export const CONTINUATION_PACKAGE_VERSION = 2;

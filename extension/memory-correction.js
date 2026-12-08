@@ -1,7 +1,7 @@
 import { randomUuid } from './uuid.js';
 import { addressFactIdentity } from './reconciliation-policy.js?historical-recall=1';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
-import { syncChronicleBase } from './chronicle.js';
+import { syncChronicleBase } from './chronicle.js?auto-capacity=1';
 import { assertChronicleNarrative } from './chronicle-validation.js';
 import { digestNarrativeIssue } from './digest-repair.js';
 

@@ -1,4 +1,4 @@
-import { renderChronicleFrontier } from './chronicle.js';
+import { renderChronicleFrontier } from './chronicle.js?auto-capacity=1';
 import { analyzeCoverage } from './coverage.js';
 import { chronicleProseOutputTokens, isChronicleTruncationError } from './chronicle-retry.js?pending-recovery=1&failure-reason=1&adaptive=1&prose-promotion=1';
 

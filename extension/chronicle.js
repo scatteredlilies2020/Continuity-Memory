@@ -234,6 +234,33 @@ export function chronicleTokenBudget(settings = {}) {
     return Math.max(1500, Math.floor(Math.max(4000, size) * chronicleContextShare(settings) / 100));
 }
 
+// A Digest runs about 500 tokens, so plan 600 per node to leave room for the
+// parent summaries that accumulate above a full layer.
+export const AUTOMATIC_CHRONICLE_NODE_TOKENS = 600;
+
+// The value a user keeps: 0 asks for the automatic size and 8–100 is fixed.
+// A blank or impossible value is the default, so clearing the field cannot
+// silently switch a chat to automatic.
+export function normalizeChronicleLayerCapacity(value) {
+    if (value == null || (typeof value === 'string' && !value.trim())) return DEFAULT_CHRONICLE_CAPACITY;
+    const number = Math.round(Number(value));
+    if (!Number.isFinite(number) || number < 0) return DEFAULT_CHRONICLE_CAPACITY;
+    return number === 0 ? 0 : Math.max(8, Math.min(100, number));
+}
+
+// Nodes one layer may hold. A fixed count is the same ceiling in every
+// context. At 0 it follows the context instead, so the verbatim Digests fill
+// about the Chronicle's own share of it: a larger model gets more detail and a
+// smaller one less, without being configured. Without a context size the
+// default stands.
+export function chronicleLayerCapacity(settings = {}) {
+    const configured = normalizeChronicleLayerCapacity(settings.chronicleLayerCapacity);
+    if (configured > 0) return configured;
+    const budget = chronicleTokenBudget(settings);
+    if (!budget) return DEFAULT_CHRONICLE_CAPACITY;
+    return Math.max(8, Math.min(100, Math.round(budget / AUTOMATIC_CHRONICLE_NODE_TOKENS)));
+}
+
 // A parent is planned at roughly this share of its sources. It is the same
 // ratio the compression guide gives the summarizer.
 export const CHRONICLE_COMPRESSION_RATIO = 0.30;
@@ -265,7 +292,7 @@ function fittingGroup(nodes, budget, fanIn) {
 }
 
 export function nextChroniclePromotion(world, settings = {}) {
-    const capacity = Math.max(8, Math.min(100, Math.round(Number(settings.chronicleLayerCapacity) || DEFAULT_CHRONICLE_CAPACITY)));
+    const capacity = chronicleLayerCapacity(settings);
     const fanIn = Math.max(3, Math.min(capacity, Math.round(Number(settings.chroniclePromotionSize) || DEFAULT_CHRONICLE_FAN_IN)));
     const sourceBudget = chronicleSourceBudget(settings);
     const budget = chronicleTokenBudget(settings);

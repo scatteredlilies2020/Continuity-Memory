@@ -450,8 +450,8 @@
                             <small>Bounded length selects a limited number of points, writes a limited narrative from them and trims both mechanically, so a parent is short whatever the model does. It runs on the server job without reasoning. Narrative asks the model for about 30% of its sources and relies on it to comply. The in-tab fallback always writes a narrative.</small>
                         </label>
                         <label>Nodes allowed per layer
-                            <input id="continuity_chronicle_capacity" class="text_pole" type="number" min="8" max="100" step="1">
-                            <small>default 24; promotion begins above this count or when the Chronicle exceeds its share of the context</small>
+                            <input id="continuity_chronicle_capacity" class="text_pole" type="number" min="0" max="100" step="1">
+                            <small>default 24; promotion begins above this count or when the Chronicle exceeds its share of the context. 0 sets the count from the context instead, so the verbatim Digests fill about that share: roughly 16 Digests at a 32k context, 30 at 60k and 64 at 128k. A larger model then keeps more detail and a smaller one less, at a higher token cost per reply.</small>
                         </label>
                     </div>
                     <div class="continuity-grid two">

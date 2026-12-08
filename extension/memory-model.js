@@ -1,7 +1,7 @@
 import { supportingHistory, supportingIdentity, retainSupportingHistory, filterSupportingSources } from './supporting-memories.js?v=0.15.0-testing.30&historical-recall=1';
 import { LEGACY_DIGEST_RESCAN_MESSAGE } from './legacy-support.js';
 import { EXTRACTION_VERSION } from './coverage.js';
-import { correctionBaselines, correctionProtectsRecord, isSuppressedByCorrection, releaseAdvancedCorrection } from './memory-correction.js?historical-recall=1';
+import { correctionBaselines, correctionProtectsRecord, isSuppressedByCorrection, releaseAdvancedCorrection } from './memory-correction.js?historical-recall=1&auto-capacity=1';
 import { addressFactAddressee, addressFactIdentity, characterProfileKnownNames, enrichEntityDescriptionsFromEstablishedFacts, entityIsPersonLike, entityTypesAreCompatible, isAddressFact, mergeAddressValues, normalizeKnowledgePredicateTaxonomy, normalizeRelationalKnowledgeTopics, reconcileGenericAddressDuplicates, reconcileStoredMemoryRecords, reconciliationMergeIsCompatible, reconciliationTargetIsCompatible, reconciliationTargetWasRejected, recoverRelationshipBackedEntityDescriptions, relationshipPairIdentity, removeForeignCharacterProfileDetails, removeInvalidAddressFacts } from './reconciliation-policy.js?historical-recall=1&profile-owner=2';
 import { canonicalMemorySubject, canonicalStateAttribute, stateIdentity, stateScope, withCanonicalSubjectIndex } from './state-lifecycle.js';
 import { buildDigestTemporalAnchor, buildRelativeTemporalAnchor } from './temporal-anchors.js';
@@ -10,7 +10,7 @@ import { migrateLegacyBeliefs } from './attributed-beliefs.js';
 import { formatEntityProfile, mergeEntityProfiles } from './entity-profile.js';
 import { thirdPersonOnlyProse } from './canonical-prose.js';
 import { compileRollingStorySnapshot } from './story-snapshot.js';
-import { addChroniclePromotion, chronicleTextFromCapsule, removeChronicleChat, restoreChronicleAfterReplay, syncChronicleBase } from './chronicle.js';
+import { addChroniclePromotion, chronicleTextFromCapsule, removeChronicleChat, restoreChronicleAfterReplay, syncChronicleBase } from './chronicle.js?auto-capacity=1';
 import { assertCompleteChronicleEntry, requireDigestNarrative } from './extraction-contract.js?digest-narrative=1';
 import { hasChronicleNarrative } from './chronicle-validation.js';
 import { withholdCopiedStatusPanelRecords } from './status-panel.js';

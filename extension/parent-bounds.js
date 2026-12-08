@@ -1,4 +1,4 @@
-import { CHRONICLE_COMPRESSION_RATIO, chronicleSize, chronicleTokenTarget } from './chronicle.js';
+import { CHRONICLE_COMPRESSION_RATIO, chronicleSize, chronicleTokenTarget } from './chronicle.js?auto-capacity=1';
 
 // Bounded parents are short by construction, whatever the model does. Two
 // short passes replace one open-ended "write a narrative, aim for 30%":
