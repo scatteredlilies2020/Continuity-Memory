@@ -32,7 +32,7 @@ import { authoritativeMetaBoundaries, formatExtractionMessages, inWorldSourceEvi
 import { embedWorldInChat } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { connectionProfileModel, isolatedProfileOptions, isolatedProfilePayload } from './profile-request-policy.js?v=0.15.0-testing.30';
 import { buildChronicleProseSystemPrompt, buildExtractionSystemPrompt, DEFAULT_CHRONICLE_SYSTEM_PROMPT, DEFAULT_CHRONICLE_TASK_TEMPLATE, DEFAULT_EXTRACTION_SYSTEM_PROMPT, renderPromptTemplate } from './prompts.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&prose-promotion=1&digest-narrative=1&events-rule=1';
-import { applySourceAttributionFailClosed, sanitizeReconciliationMetadata } from './reconciliation-policy.js?v=0.15.0-testing.30&historical-recall=1&profile-owner=2';
+import { applySourceAttributionFailClosed, normalizeRelationshipDescriptions, sanitizeReconciliationMetadata } from './reconciliation-policy.js?v=0.15.0-testing.30&historical-recall=1&profile-owner=2';
 import { getBoundWorldId, getChatKey, getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { blockSyncedRecovery } from './synced-recovery-policy.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { buildThinkingRequest, isMandatoryThinkingError, isThinkingControlError, mandatoryThinkingPayload, shouldSendStructuredSchema, thinkingControlFallbackPayload } from './thinking-policy.js?v=0.15.0-testing.30&custom-effort=1';
@@ -2585,8 +2585,17 @@ export async function loadBoundWorld() {
     const messages = collectMemoryEligibleMessages(getContext().chat || []);
     const stability = partitionDigestStabilityBuffer(messages);
     const latestCompleteIndex = latestCompleteDigestMessageIndex(stability.extractable, getSettings().extractionBatchMessages);
+    // An earlier version repeated a relationship lead on every save. Repair that
+    // as the memory is read, so no prompt has to wait for a Digest to be saved.
+    // This touches relationship descriptions only; it is no whole-world maintenance.
+    const repaired = normalizeRelationshipDescriptions(world) > 0;
     const promotedSnapshot = promoteStoredTailSnapshot(world, getChatKey(), latestCompleteIndex);
     if (promotedSnapshot) world = (await api.saveWorld(world)).world;
+    else if (repaired) {
+        // The descriptions are right in memory either way. If this cannot be
+        // stored now, the next Digest stores it.
+        world = await api.saveWorld(world).then(saved => saved.world, () => world);
+    }
     if (!current()) return null;
     updateRuntime({ world });
     await embedWorldInChat(world);
