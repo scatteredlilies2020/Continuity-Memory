@@ -7,6 +7,10 @@ export const DEFAULT_SHARD_RETENTION_DAYS = 1;
 const DAY_MS = 86400000;
 const WORLD_ID = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const SHARD_FILE = /^[A-Za-z][A-Za-z0-9-]*-\d{4,}-[a-f0-9]{16}\.json$/;
+// An atomic save writes "<file>.<pid>.<random>.tmp" and renames it. A save
+// that SillyTavern did not finish leaves that temporary file behind.
+const TEMPORARY_FILE = /^[a-z0-9][a-z0-9_-]{0,79}\.json\.\d+\.[a-f0-9]{12}\.tmp$/;
+const TEMPORARY_SHARD = /^[A-Za-z][A-Za-z0-9-]*-\d{4,}-[a-f0-9]{16}\.json\.\d+\.[a-f0-9]{12}\.tmp$/;
 // Common to supported sharded formats. A truncated-but-valid JSON object must
 // not make an entire missing book look unreferenced. Later books stay optional.
 const REQUIRED_BOOKS = ['entities', 'facts', 'events', 'capsules', 'scene', 'sources'];
@@ -264,6 +268,26 @@ async function backupCandidates(dirs) {
             }
         }
     }
+    // SillyTavern keeps CM's native embedding indexes in its own vectors
+    // folder, one folder per embedding model, so their versioned copies are
+    // archived beside that folder rather than in CM's own archive.
+    const nativeRoot = path.join(path.dirname(versionRoot), 'vectors');
+    for (const source of await entries(nativeRoot)) {
+        if (!source.isDirectory() || source.isSymbolicLink()) continue;
+        const sourceDirectory = path.join(nativeRoot, source.name);
+        for (const collection of await entries(sourceDirectory)) {
+            if (!collection.isDirectory() || collection.isSymbolicLink() || !/^continuity_[a-zA-Z0-9_-]+$/.test(collection.name)) continue;
+            const collectionDirectory = path.join(sourceDirectory, collection.name);
+            for (const model of await entries(collectionDirectory)) {
+                if (!model.isDirectory() || model.isSymbolicLink()) continue;
+                const modelDirectory = path.join(collectionDirectory, model.name);
+                for (const version of await entries(modelDirectory)) {
+                    const name = version.name.replace(/~\d{8}-\d{6}(?=\.json$)/, '');
+                    if (name === 'index.json') add(modelDirectory, version, backupTimestamp(version.name));
+                }
+            }
+        }
+    }
     // CM also makes a manifest backup before a native recovery operation.
     const recovery = path.join(dirs.worlds, 'recovery-backups');
     for (const entry of await entries(recovery)) {
@@ -337,16 +361,31 @@ export function maintainStorageRetention(dirs) {
     if (now - (lastStorageMaintenance.get(key) ?? -Infinity) < 3600000) return Promise.resolve();
     lastStorageMaintenance.set(key, now);
     const pending = (async () => {
-        if (!(await readShardPolicy(dirs)).shardRetentionDays) return;
+        const policy = await readShardPolicy(dirs);
+        if (!policy.shardRetentionDays) return;
+        const grace = policy.shardRetentionDays * DAY_MS;
         const entries = await fs.readdir(dirs.worlds, { withFileTypes: true });
         const canonical = new Set(entries.filter(entry => entry.isFile() && entry.name.endsWith('.json')).map(entry => entry.name));
+        const temporary = async (directory, name) => {
+            if (!TEMPORARY_FILE.test(name) && !TEMPORARY_SHARD.test(name)) return false;
+            const target = path.join(directory, name);
+            await assertPlainPath(target, false);
+            // A temporary file in use was written moments ago and is never due.
+            if (now - (await fs.lstat(target)).mtimeMs < grace) return false;
+            await fs.unlink(target);
+            return true;
+        };
+        let removed = 0;
         for (const entry of entries) {
-            if (!entry.name.endsWith('.shards')) continue;
+            if (entry.isFile() && !entry.isSymbolicLink() && await temporary(dirs.worlds, entry.name)) removed++;
+            if (!entry.isDirectory() || entry.isSymbolicLink() || !entry.name.endsWith('.shards')) continue;
             const id = entry.name.slice(0, -7);
+            const directory = path.join(dirs.worlds, entry.name);
+            for (const name of await fs.readdir(directory)) if (await temporary(directory, name)) removed++;
             if (WORLD_ID.test(id) && canonical.has(`${id}.json`)) await maintainShardRetention(dirs, id);
         }
         const backups = await pruneBackupVersions(dirs);
-        if (backups.deleted) console.info(`[continuity-memory] Pruned ${backups.deleted} backup versions (${backups.bytes} bytes).`);
+        if (backups.deleted || removed) console.info(`[continuity-memory] Pruned ${backups.deleted} backup versions (${backups.bytes} bytes) and ${removed} interrupted temporary files.`);
     })().catch(error => console.warn(`[continuity-memory] Storage upkeep skipped: ${error.message}`))
         .finally(() => { if (storageRuns.get(key) === pending) storageRuns.delete(key); });
     storageRuns.set(key, pending);

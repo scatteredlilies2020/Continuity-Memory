@@ -7,7 +7,7 @@ import { getTokenCountAsync, getTokenizerModel } from '/scripts/tokenizers.js';
 import { ConnectionManagerRequestService } from '/scripts/extensions/shared.js';
 import { SECRET_KEYS, secret_state, writeSecret } from '/scripts/secrets.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup } from '/scripts/popup.js';
-import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1';
+import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1&library-read-timeout=1';
 import { bindStorageConversionControls } from './storage-conversion-ui.js';
 import { buildNextChronicle, generateContinuationRecap, commitMemoryCorrection, continueQueue, eraseAllMemory, getLatestDigestUndoStatus, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maybeAutoExtract, repairDivergedBranch, repairTailRollback, restartHierarchyFromDigest, restartDigestFromScratch, reviewMemoryCorrection, testExtractor, undoLatestDigest } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1';
 import { freshResetResiduals, worldCounts } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2';
@@ -55,6 +55,8 @@ import { DIRECT_CUSTOM_CHOICE, DIRECT_OPENROUTER_CHOICE, DIRECT_PROFILE_ID, dire
 import { connectionProfileHasModel } from './profile-request-policy.js?v=0.15.0-testing.30';
 import { isTransientApiError } from './errors.js?network-retry=1';
 import { clearHealthProblemHistory, continuityHealth, createHealthProblemTracker, dismissHealthProblems, notifyHealthProblem } from './health-status.js?storage-recovery=2&clear-problems=2&historical-recall=1&catchup-gate=3&chronicle-defer=3&digest-narrative=1&request-idle=1';
+import { describeCleanup, formatBytes, selectionBytes, selectionCount } from './storage-cleanup.js?storage-cleanup=1';
+import { bindStorageCleanupControls } from './storage-cleanup-ui.js?storage-cleanup=1';
 
 let worlds = [];
 let attachmentSwitchBusy = false;
@@ -1669,6 +1671,101 @@ function initHealthDisplay() {
     }, 10000);
 }
 
+// The storage review is a list of checkboxes. Every label is a text node,
+// because memory names are user content. Only what the user selects is sent
+// back, after a confirmation that names the amount.
+function openStorageCleanupDialog(plan, { remove }) {
+    const content = document.createElement('div');
+    content.className = 'continuity-cleanup';
+    const rows = [];
+    const group = (title, note, kind, items, describe) => {
+        if (!items.length) return;
+        const heading = document.createElement('h4');
+        heading.textContent = title;
+        const hint = document.createElement('div');
+        hint.className = 'continuity-cleanup-hint';
+        hint.textContent = note;
+        content.append(heading, hint);
+        for (const item of items) {
+            const row = document.createElement('label');
+            row.className = 'continuity-cleanup-item';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = Boolean(item.suggested);
+            box.disabled = Boolean(item.inUse);
+            const text = document.createElement('span');
+            text.className = 'continuity-cleanup-text';
+            const name = document.createElement('span');
+            const detail = document.createElement('small');
+            describe(item, name, detail);
+            const size = document.createElement('span');
+            size.className = 'continuity-cleanup-size';
+            size.textContent = formatBytes(item.bytes);
+            text.append(name, detail);
+            row.append(box, text, size);
+            content.append(row);
+            rows.push({ item, row, box, kind });
+        }
+    };
+    const when = value => value ? new Date(value).toLocaleString() : 'an unknown time';
+    group('Memories that no chat uses', 'A deleted memory takes its embedding indexes with it. Only memories without any stored record are selected for you.', 'memories', plan.memories,
+        (memory, name, detail) => {
+            name.textContent = memory.name;
+            detail.textContent = memory.broken ? `Damaged, so not selected: ${memory.error || 'it cannot be opened'}`
+                : memory.inUse ? 'A memory job is still running, so it cannot be deleted now.'
+                    : `${memory.records} stored record${memory.records === 1 ? '' : 's'} · revision ${memory.revision} · last saved ${when(memory.updatedAt)}`;
+        });
+    group('Embedding data without a memory', 'Left behind by a memory that was deleted or replaced. Nothing reads it.', 'orphaned', plan.orphaned,
+        (orphan, name, detail) => {
+            name.textContent = orphan.collection.replace(/^continuity_/u, '');
+            detail.textContent = `${orphan.models} embedding index folder${orphan.models === 1 ? '' : 's'}${orphan.kinds.includes('detached') ? ' and an older cached copy' : ''}`;
+        });
+    group('Embedding folders of other models', 'An index keeps the model it was built with, so its other folders are never read. They are selected only where the index itself names the model in use; the others would be used again if you configure their model later.', 'superseded', plan.superseded,
+        (folder, name, detail) => {
+            name.textContent = folder.model === 'undefined' ? '(no model name)' : folder.model;
+            detail.textContent = `of “${folder.worldName}”, which uses ${folder.keptModel}`;
+        });
+    const result = document.createElement('div');
+    result.className = 'continuity-cleanup-result';
+    result.setAttribute('role', 'status');
+    content.append(result);
+    let busy = false;
+    const dialog = new Popup(content, POPUP_TYPE.TEXT, '', {
+        okButton: false, cancelButton: 'Close', large: true, leftAlign: true, allowVerticalScrolling: true,
+        customButtons: [{
+            text: 'Delete selected',
+            action: async () => {
+                if (busy) return;
+                const selection = { memories: [], orphaned: [], superseded: [] };
+                for (const { item, box, kind } of rows) if (box.checked && !box.disabled) selection[kind].push(item);
+                const count = selectionCount(selection);
+                if (!count) {
+                    result.textContent = 'Select at least one item first.';
+                    return;
+                }
+                if (!window.confirm(`Permanently delete ${count} selected item${count === 1 ? '' : 's'} (${formatBytes(selectionBytes(selection))})? `
+                    + 'This cannot be undone. Chat files are not changed, and a chat will not bring back a memory deleted here.')) return;
+                busy = true;
+                result.textContent = 'Deleting…';
+                try {
+                    const outcome = await remove(selection);
+                    const gone = new Set(outcome.removed.map(item => item.kind === 'memory'
+                        ? `memory|${item.id}` : `vectors|${item.collection}|${item.model || ''}`));
+                    for (const { item, row, kind } of rows) {
+                        if (gone.has(kind === 'memories' ? `memory|${item.id}` : `vectors|${item.collection}|${kind === 'superseded' ? item.model : ''}`)) row.remove();
+                    }
+                    result.textContent = describeCleanup(outcome);
+                } catch (error) {
+                    result.textContent = `Storage cleanup failed: ${error.message}`;
+                } finally {
+                    busy = false;
+                }
+            },
+        }],
+    });
+    return dialog.show();
+}
+
 const measureChronicleTokens = createChronicleTokenMeter(getTokenCountAsync, renderChronicleTokenCount);
 
 export function renderChronicleTokenCount() {
@@ -2679,6 +2776,12 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
         panel: document.getElementById('continuity_storage_upkeep'),
         button: document.getElementById('continuity_check_storage'),
         status: document.getElementById('continuity_storage_conversion_status'),
+    });
+    bindStorageCleanupControls({ api,
+        button: document.getElementById('continuity_review_storage'),
+        status: document.getElementById('continuity_storage_review_status'),
+        getSettings, saveSettings, refreshWorlds,
+        review: (plan, tools) => openStorageCleanupDialog(plan, tools),
     });
     document.getElementById('continuity_storage_upkeep')?.addEventListener('toggle', async event => {
         if (!event.currentTarget.open) return;

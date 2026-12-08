@@ -17,6 +17,8 @@ import { CONTINUITY_VERSION } from '../extension/build-info.js';
 import { maintainStorageRetention, readShardPolicy, withShardWorldLock, writeShardPolicy } from './shard-retention.js';
 import { assertPlainStoragePath, atomicStorageJson, readStorageJson } from './storage-json.js';
 import { startStorageMigration } from './storage-migration.js';
+import { cleanupStorage, storageUsage } from './storage-cleanup.js';
+import { currentManifestListing, sourcesChatCount } from './world-listing.js';
 
 const PLUGIN = 'continuity-memory';
 const VERSION = CONTINUITY_VERSION;
@@ -428,6 +430,57 @@ async function optionalWorld(dirs, id) {
     return (await optionalWorldRecord(dirs, id)).world;
 }
 
+// The listing reads the manifest and the shard directory of each memory, not
+// every shard. Null means the full loader must report this memory (legacy or
+// unsupported storage, a referenced shard that has not arrived, unreadable
+// sources); { missing: true } means it was removed since the directory read.
+async function manifestListedWorld(dirs, id) {
+    let stored;
+    try { stored = await readJson(worldPath(dirs, id)); }
+    catch (error) { return error.code === 'ENOENT' ? { missing: true } : null; }
+    const listing = currentManifestListing(stored, id);
+    if (!listing) return null;
+    try {
+        let present;
+        try { present = new Set(await fs.readdir(shardDirectory(dirs, id))); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; present = new Set(); }
+        if ([...listing.files].some(file => !present.has(file))) return null;
+        let chats = 0;
+        for (const file of listing.sources) {
+            const count = sourcesChatCount(await readJson(shardFilePath(dirs, id, file)), id);
+            if (count === null) return null;
+            chats += count;
+        }
+        return { ...listing.summary, counts: { ...listing.summary.counts, chats } };
+    } catch {
+        // Recovery and corruption reporting belong to the full loader.
+        return null;
+    }
+}
+
+async function listedWorld(dirs, id) {
+    const manifest = await manifestListedWorld(dirs, id);
+    if (manifest?.missing) return null;
+    if (manifest) return manifest;
+    const world = await optionalWorld(dirs, id);
+    return { id: world.id, name: world.name, updatedAt: world.updatedAt, revision: world.revision || 0, counts: counts(world) };
+}
+
+async function listWorlds(dirs) {
+    const files = (await fs.readdir(dirs.worlds)).filter(canonicalWorldFilename);
+    const worlds = [];
+    for (const file of files) {
+        try {
+            const world = await listedWorld(dirs, file.slice(0, -5));
+            if (world) worlds.push(world);
+        } catch (error) {
+            const unsupported = error.code === 'CONTINUITY_UPDATE_REQUIRED';
+            worlds.push({ id: file.slice(0, -5), name: file, corrupt: !unsupported, unsupported, error: error.message });
+        }
+    }
+    return worlds.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+}
+
 // Re-read under the writer/collector lock, rather than migrating an earlier
 // snapshot over a save that arrived while the chat was opening. No revision or
 // timestamp changes: this is a physical conversion, not a memory edit.
@@ -619,20 +672,26 @@ export async function init(router, {
     router.get('/worlds', async (req, res) => {
         try {
             const dirs = await ensureStorage(req);
-            const files = (await fs.readdir(dirs.worlds)).filter(canonicalWorldFilename);
-            const worlds = [];
-            for (const file of files) {
-                try {
-                    const id = file.slice(0, -5);
-                    const world = await optionalWorld(dirs, id);
-                    worlds.push({ id: world.id, name: world.name, updatedAt: world.updatedAt, revision: world.revision || 0, counts: counts(world) });
-                } catch (error) {
-                    const unsupported = error.code === 'CONTINUITY_UPDATE_REQUIRED';
-                    worlds.push({ id: file.slice(0, -5), name: file, corrupt: !unsupported, unsupported, error: error.message });
-                }
-            }
-            worlds.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-            res.json({ ok: true, worlds });
+            res.json({ ok: true, worlds: await listWorlds(dirs) });
+        } catch (error) {
+            sendError(res, error);
+        }
+    });
+
+    // A read-only description of what is stored. The browser decides what is
+    // unused (it knows which memory each chat uses) and sends that list back.
+    router.get('/storage-usage', async (req, res) => {
+        try {
+            const dirs = await ensureStorage(req);
+            res.json({ ok: true, ...(await storageUsage(req, await listWorlds(dirs))) });
+        } catch (error) {
+            sendError(res, error);
+        }
+    });
+    router.post('/storage-cleanup', async (req, res) => {
+        try {
+            await ensureStorage(req);
+            res.json({ ok: true, ...(await cleanupStorage(req, req.body)) });
         } catch (error) {
             sendError(res, error);
         }

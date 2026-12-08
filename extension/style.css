@@ -100,3 +100,21 @@
 }
 .continuity-build-lock small { display: block; margin-block: 0.25em; }
 .continuity-pinned-row { padding-block: 0.35em; border-top: 1px solid var(--SmartThemeBorderColor, #777); }
+
+/* Storage review: one selectable row per memory, leftover or embedding folder. */
+.continuity-cleanup { display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.continuity-cleanup h4 { margin: 12px 0 2px; }
+.continuity-cleanup-hint { opacity: 0.8; font-size: smaller; margin-bottom: 4px; }
+.continuity-cleanup-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 2px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, #777);
+    cursor: pointer;
+}
+.continuity-cleanup-item input { flex: none; margin-top: 3px; min-height: 18px; min-width: 18px; }
+.continuity-cleanup-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.continuity-cleanup-text small { opacity: 0.75; }
+.continuity-cleanup-size { flex: none; white-space: nowrap; }
+.continuity-cleanup-result { margin-top: 10px; font-weight: bold; }

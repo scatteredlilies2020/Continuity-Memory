@@ -200,7 +200,7 @@ async function readStore(req, location, { create = true } = {}) {
     return store;
 }
 
-async function withLock(key, operation) {
+export async function withLock(key, operation) {
     const previous = locks.get(key) || Promise.resolve();
     let release;
     const gate = new Promise(resolve => { release = resolve; });

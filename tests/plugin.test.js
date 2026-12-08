@@ -1118,3 +1118,82 @@ test('server storage archives covered detail and restores it for reads, edits an
         assert.equal(await fs.readFile(filename, 'utf8'), before);
     }
 });
+
+test('library listing reads manifests, matches fully loaded summaries and still reports damaged or older memories', async t => {
+    const { summarizedWorld } = await import('./helpers/compaction-world.js');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-world-listing-'));
+    t.after(async () => {
+        await waitForStorageMaintenance({ root: path.join(root, 'continuity-memory') });
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const router = mockRouter(); await init(router, { syncExtension: false });
+    const worlds = path.join(root, 'continuity-memory', 'worlds');
+    const create = async name => (await call(router.routes.get('POST /worlds'), root, { body: { name } })).payload.world;
+    const save = async world => (await call(router.routes.get('PUT /worlds/:id'), root, { params: { id: world.id }, body: world })).payload.world;
+    const list = async () => (await call(router.routes.get('GET /worlds'), root)).payload.worlds;
+    const listed = async id => (await list()).find(world => world.id === id);
+
+    const compacted = await save(summarizedWorld(await create('Compacted')));
+    let large = await create('Several parts');
+    large.facts = Array.from({ length: 260 }, (_, index) => ({ id: `fact-${index}`, value: `Fact ${index}.` }));
+    large.events = [{ id: 'event-1', value: 'One event.' }];
+    large.sources = { 'character:1:chat:a': {}, 'group:2:chat:b': {}, 'character:3:chat:c': {} };
+    large = await save(large);
+    const manifest = await readStorageJson(path.join(worlds, `${large.id}.json`));
+    assert.equal(manifest.shards.facts.length, 3);
+
+    // Each summary is exactly what opening the memory in full reports.
+    for (const world of [compacted, large]) {
+        const loaded = await call(router.routes.get('GET /worlds/:id'), root, { params: { id: world.id } });
+        assert.equal(loaded.status, 200);
+        assert.deepEqual(await listed(world.id), { id: world.id, name: loaded.payload.world.name, updatedAt: loaded.payload.world.updatedAt,
+            revision: loaded.payload.world.revision, counts: loaded.payload.counts });
+    }
+    assert.ok((await listed(compacted.id)).counts.chronicleNodes > 1, 'archived parents count');
+    assert.equal((await listed(large.id)).counts.facts, 260);
+    assert.equal((await listed(large.id)).counts.chats, 3);
+
+    // The listing trusts the manifest and the presence of each referenced
+    // file; opening a memory is what verifies every shard's content.
+    const manifestFile = path.join(worlds, `${large.id}.json`);
+    const shardFile = path.join(worlds, `${large.id}.shards`, manifest.shards.facts[0].file);
+    const shard = await fs.readFile(shardFile);
+    await fs.writeFile(shardFile, '{}');
+    try {
+        assert.equal((await listed(large.id)).corrupt, undefined);
+        assert.equal((await call(router.routes.get('GET /worlds/:id'), root, { params: { id: large.id } })).status, 503);
+    } finally { await fs.writeFile(shardFile, shard); }
+    assert.equal((await call(router.routes.get('GET /worlds/:id'), root, { params: { id: large.id } })).status, 200);
+
+    // A referenced shard that has not arrived, an unreadable manifest and a
+    // newer storage encoding are reported exactly as the full loader does.
+    await fs.unlink(shardFile);
+    try {
+        const damaged = await listed(large.id);
+        assert.equal(damaged.corrupt, true);
+        assert.match(damaged.error, /incomplete or corrupt/);
+    } finally { await fs.writeFile(shardFile, shard); }
+    await fs.writeFile(manifestFile, '{not json');
+    try {
+        const broken = await listed(large.id);
+        assert.equal(broken.corrupt, true);
+        assert.equal(broken.name, `${large.id}.json`);
+    } finally { await fs.writeFile(manifestFile, `${JSON.stringify(manifest)}\n`); }
+    await fs.writeFile(manifestFile, JSON.stringify({ ...manifest, shardedStorage: { ...manifest.shardedStorage, encoding: 'newer-encoding-v9' } }));
+    try {
+        const newer = await listed(large.id);
+        assert.equal(newer.unsupported, true);
+        assert.equal(newer.corrupt, false);
+    } finally { await fs.writeFile(manifestFile, `${JSON.stringify(manifest)}\n`); }
+    assert.equal((await listed(large.id)).corrupt, undefined);
+    assert.equal((await listed(large.id)).counts.facts, 260);
+
+    // An older inline memory has no manifest to summarize and is still listed.
+    const inline = { ...await create('Inline template'), id: 'older-inline', name: 'Older inline', revision: 4 };
+    await fs.writeFile(path.join(worlds, 'older-inline.json'), JSON.stringify(inline));
+    const older = await listed('older-inline');
+    assert.equal(older.corrupt, undefined);
+    assert.equal(older.name, 'Older inline');
+    assert.equal(older.revision, 4);
+    assert.equal(older.counts.facts, 0);
+});

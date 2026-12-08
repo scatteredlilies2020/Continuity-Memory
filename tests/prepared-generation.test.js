@@ -291,7 +291,9 @@ test('local mode selects current memory without any remote retrieval', async () 
     assert.equal(fixture.applied[0], 'Current 3: Remember the red key.');
 });
 
-for (const mode of ['embedding-hybrid', 'ai-expanded']) {
+// Embedding retrieval allows one extra attempt for a remote or proxied
+// embedding service that is slow to answer its first request.
+for (const [mode, attempts] of [['embedding-hybrid', 3], ['ai-expanded', 2]]) {
     test(`${mode} retries a hung lookup and cancels instead of using local fallback`, async () => {
         let signal;
         const fixture = interceptorFixture(null, chat, { mode, timeoutMs: 10,
@@ -301,7 +303,7 @@ for (const mode of ['embedding-hybrid', 'ai-expanded']) {
         assert.equal(signal.aborted, true);
         assert.deepEqual(fixture.applied, []);
         assert.deepEqual(aborted, [true]);
-        assert.equal(fixture.lookups.length, 2);
+        assert.equal(fixture.lookups.length, attempts);
         assert.equal(fixture.context.runtime.lastGenerationRetrieval, null);
         assert.equal(fixture.context.runtime.retrievalAssist.fallback, false);
         assert.equal(fixture.context.runtime.retrievalAssist.failed, true);
@@ -336,6 +338,23 @@ test('a temporary provider failure is retried using embeddings rather than local
     assert.equal(fixture.selections[0].ranks, ranks);
     assert.equal(fixture.context.runtime.lastGenerationRetrieval.assist.mode, 'embedding-hybrid');
     assert.equal(fixture.context.runtime.lastGenerationRetrieval.assist.fallback, false);
+});
+
+test('an embedding lookup that is unavailable twice still succeeds on its third attempt', async () => {
+    let attempts = 0;
+    const ranks = new Map([['fact:third-try', 1]]);
+    const fixture = interceptorFixture(null, chat, { lookup: async () => {
+        if (++attempts < 3) throw new Error('504 Gateway Timeout');
+        return ranks;
+    } });
+    const applied = [];
+    await fixture.run([...chat], 60000, value => applied.push(value), 'normal');
+    assert.equal(attempts, 3);
+    assert.deepEqual(applied, []);
+    assert.equal(fixture.selections[0].ranks, ranks);
+    assert.equal(fixture.context.runtime.lastGenerationRetrieval.assist.fallback, false);
+    assert.match(fixture.notifications[0][1], /retrying the configured retrieval \(attempt 2 of 3\)/);
+    assert.equal(fixture.patches.some(patch => /attempt 3 of 3/.test(patch.roleplayGate?.message || '')), true);
 });
 
 test('a permanent provider failure cancels without retrying or injecting local recall', async () => {

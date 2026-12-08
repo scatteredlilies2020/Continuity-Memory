@@ -4,14 +4,19 @@ import { migrateLegacyBeliefs } from './attributed-beliefs.js';
 import { localRequest } from './local-request.js?pending-recovery=1';
 
 const BASE = '/api/plugins/continuity-memory';
+// Listing the library and opening one memory read everything stored for this
+// user. On a phone that can take longer than a status request, so these reads
+// wait longer before the browser abandons work the server is already doing.
+const LIBRARY_READ_TIMEOUT_MS = 45000;
 const fileApi = createFileStorageApi({ requestHeaders: getRequestHeaders });
 let backendPromise;
 
 async function request(path, options = {}) {
+    const { timeoutMs, ...init } = options;
     const { response, text } = await localRequest(`${BASE}${path}`, {
-        ...options,
+        ...init,
         headers: options.body ? getRequestHeaders() : undefined,
-    });
+    }, timeoutMs);
     let payload;
     try {
         payload = text ? JSON.parse(text) : {};
@@ -32,8 +37,10 @@ const pluginApi = {
     saveStoragePolicy: policy => request('/storage-policy', { method: 'PUT', body: JSON.stringify(policy) }),
     getStorageMigration: () => request('/storage-migration'),
     checkAllStorage: () => request('/storage-migration', { method: 'POST', body: JSON.stringify({}) }),
-    listWorlds: () => request('/worlds'),
-    getWorld: id => request(`/worlds/${encodeURIComponent(id)}`),
+    getStorageUsage: () => request('/storage-usage', { timeoutMs: LIBRARY_READ_TIMEOUT_MS }),
+    cleanupStorage: plan => request('/storage-cleanup', { method: 'POST', body: JSON.stringify(plan) }),
+    listWorlds: () => request('/worlds', { timeoutMs: LIBRARY_READ_TIMEOUT_MS }),
+    getWorld: id => request(`/worlds/${encodeURIComponent(id)}`, { timeoutMs: LIBRARY_READ_TIMEOUT_MS }),
     createWorld: name => request('/worlds', { method: 'POST', body: JSON.stringify({ name }) }),
     saveWorld: world => request(`/worlds/${encodeURIComponent(world.id)}`, { method: 'PUT', body: JSON.stringify(world) }),
     commitDigest: (id, commit) => request(`/worlds/${encodeURIComponent(id)}/digest-commits`, { method: 'POST', body: JSON.stringify(commit) }),
@@ -131,6 +138,8 @@ export const api = {
     saveStoragePolicy: policy => pluginApi.saveStoragePolicy(policy),
     getStorageMigration: () => pluginApi.getStorageMigration(),
     checkAllStorage: () => pluginApi.checkAllStorage(),
+    getStorageUsage: () => pluginApi.getStorageUsage(),
+    cleanupStorage: plan => pluginApi.cleanupStorage(plan),
     listWorlds: () => call('listWorlds'),
     getWorld: id => call('getWorld', id),
     createWorld: name => call('createWorld', name),
