@@ -2,7 +2,7 @@ import { supportingHistory, supportingIdentity, retainSupportingHistory, filterS
 import { LEGACY_DIGEST_RESCAN_MESSAGE } from './legacy-support.js';
 import { EXTRACTION_VERSION } from './coverage.js';
 import { correctionBaselines, correctionProtectsRecord, isSuppressedByCorrection, releaseAdvancedCorrection } from './memory-correction.js?historical-recall=1&auto-capacity=1';
-import { addressFactAddressee, addressFactIdentity, characterProfileKnownNames, enrichEntityDescriptionsFromEstablishedFacts, entityIsPersonLike, entityTypesAreCompatible, isAddressFact, mergeAddressValues, normalizeKnowledgePredicateTaxonomy, normalizeRelationalKnowledgeTopics, reconcileGenericAddressDuplicates, reconcileStoredMemoryRecords, reconciliationMergeIsCompatible, reconciliationTargetIsCompatible, reconciliationTargetWasRejected, recoverRelationshipBackedEntityDescriptions, relationshipPairIdentity, removeForeignCharacterProfileDetails, removeInvalidAddressFacts } from './reconciliation-policy.js?historical-recall=1&profile-owner=2';
+import { addressFactAddressee, addressFactIdentity, characterProfileKnownNames, enrichEntityDescriptionsFromEstablishedFacts, entityIsPersonLike, entityTypesAreCompatible, isAddressFact, mergeAddressValues, normalizeKnowledgePredicateTaxonomy, normalizeRelationalKnowledgeTopics, reconcileGenericAddressDuplicates, reconcileStoredMemoryRecords, reconciliationMergeIsCompatible, reconciliationTargetIsCompatible, reconciliationTargetWasRejected, recoverRelationshipBackedEntityDescriptions, relationshipPairIdentity, removeForeignCharacterProfileDetails, removeInvalidAddressFacts, splitClauses, splitSentences, withoutRelationshipLeads } from './reconciliation-policy.js?historical-recall=1&profile-owner=2';
 import { canonicalMemorySubject, canonicalStateAttribute, stateIdentity, stateScope, withCanonicalSubjectIndex } from './state-lifecycle.js';
 import { buildDigestTemporalAnchor, buildRelativeTemporalAnchor } from './temporal-anchors.js';
 import { randomUuid } from './uuid.js';
@@ -36,12 +36,14 @@ function stableRelationshipDynamic(existing, incoming) {
     if (!prior || !next || RELATIONSHIP_ROLE_CUE.test(next)) return next || prior;
     const from = text(existing?.from || incoming?.from);
     const to = text(existing?.to || incoming?.to);
-    const stableRoleClause = prior.split(/(?<=[.!?;])\s+/u).map(text).find(clause =>
+    // Search the description, not its lead: “Relationship between FROM and TO:”
+    // names both endpoints in front of whatever the first sentence says.
+    const stableRoleClause = splitClauses(withoutRelationshipLeads(prior, from, to)).map(clause => clause.text).find(clause =>
         RELATIONSHIP_ROLE_CUE.test(clause)
         && (!from || new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped(from)}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(clause))
         && (!to || new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped(to)}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(clause)));
     if (!stableRoleClause || key(next).includes(key(stableRoleClause))) return next;
-    return text(`${stableRoleClause.replace(/[;,.\s]+$/gu, '')}; ${next}`).slice(0, 1600);
+    return text(`${stableRoleClause.replace(/[;,.\s]+$/gu, '')}; ${withoutRelationshipLeads(next, from, to)}`).slice(0, 1600);
 }
 
 function knowledgeBoundaryContradictedBy(negativeValue, positiveValue, predicate = '') {
@@ -109,7 +111,7 @@ function additiveKnowledgeValue(existing, incoming) {
     // symmetric because duplicate recovery order is not chronology.
     if (nextHasNegativeBoundary && priorEstablishesCurrentKnowledge && knowledgeBoundaryContradictedBy(next, prior, predicate)) return prior;
     if (priorHasNegativeBoundary && nextEstablishesCurrentKnowledge && knowledgeBoundaryContradictedBy(prior, next, predicate)) return next;
-    const sentences = value => text(value).split(/(?<=[.!?;])\s+/u).map(text).filter(Boolean);
+    const sentences = value => splitClauses(value).map(clause => clause.text);
     const combined = [];
     for (const sentence of [...sentences(prior), ...sentences(next)]) {
         const identity = key(sentence).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -859,7 +861,7 @@ function repeatedIdentitySentence(left, right, entityName) {
 function compactRepeatedPersonDescription(value, entityName = '') {
     const source = text(value);
     if (!source || STRUCTURED_CHARACTER_PROFILE.test(source)) return source;
-    const sentences = source.split(/(?<=[.!?])\s+/u).map(text).filter(Boolean);
+    const sentences = splitSentences(source);
     if (sentences.length < 2) return source;
     const parent = sentences.map((_, index) => index);
     const find = index => {
@@ -923,9 +925,9 @@ function mergeStableEntityDescription(priorValue, incomingValue, entityType = ''
         // Replace paraphrased role sentences, but retain separate established
         // identity/history sentences that the latest summary omitted.
         const compactPrior = compactRepeatedPersonDescription(prior);
-        const incomingSentences = incoming.split(/(?<=[.!?])\s+/u).map(text).filter(Boolean);
+        const incomingSentences = splitSentences(incoming);
         let merged = incoming;
-        for (const clause of compactPrior.split(/(?<=[.!?])\s+/u).map(text).filter(Boolean)) {
+        for (const clause of splitSentences(compactPrior)) {
             if (!STABLE_ENTITY_IDENTITY_DESCRIPTION.test(clause)) continue;
             if (incomingSentences.some(sentence => repeatedIdentitySentence(sentence, clause, ''))) continue;
             merged = `${merged} ${clause}`.slice(0, 800);
@@ -934,7 +936,7 @@ function mergeStableEntityDescription(priorValue, incomingValue, entityType = ''
     }
     const incomingTerms = new Set(identityNameTokens(incoming));
     let merged = incoming;
-    for (const clause of prior.split(/(?<=[.!?])\s+/u).map(text).filter(Boolean)) {
+    for (const clause of splitSentences(prior)) {
         if (!STABLE_ENTITY_IDENTITY_DESCRIPTION.test(clause)) continue;
         const novel = identityNameTokens(clause).filter(token => token.length >= 3 && !incomingTerms.has(token));
         if (novel.length < 2) continue;

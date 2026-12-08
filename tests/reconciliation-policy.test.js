@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EXTRACTION_VERSION } from '../extension/coverage.js';
 import { sanitizeStructuredCharacterProfiles } from '../extension/reconciliation-policy.js';
-import { addressFactIdentity, applySourceAttributionFailClosed, canonicalFactReference, enrichEntityDescriptionsFromEstablishedFacts, ensureSceneCapsuleEpistemicCoverage, entityIsPersonLike, entityTypesAreCompatible, hasSelfAddressEvidence, mergeAddressValues, normalizeKnowledgeHolderContamination, reconcileResolvedIdentityThreads, reconciliationTargetIsCompatible, recoverRelationshipBackedEntityDescriptions, removeInvalidAddressFacts, removeInvalidStoredAddressFacts, sanitizeReconciliationMetadata } from '../extension/reconciliation-policy.js';
+import { addressFactIdentity, applySourceAttributionFailClosed, canonicalFactReference, enrichEntityDescriptionsFromEstablishedFacts, ensureSceneCapsuleEpistemicCoverage, entityIsPersonLike, entityTypesAreCompatible, hasSelfAddressEvidence, mergeAddressValues, normalizeKnowledgeHolderContamination, normalizeRelationshipDescriptions, reconcileResolvedIdentityThreads, reconciliationTargetIsCompatible, recoverRelationshipBackedEntityDescriptions, removeInvalidAddressFacts, removeInvalidStoredAddressFacts, sanitizeReconciliationMetadata } from '../extension/reconciliation-policy.js';
 
 function extraction() {
     return {
@@ -1739,6 +1739,196 @@ test('relationship descriptions become self-contained without changing their ass
     assert.equal(validation.normalizedRelationshipDescriptions, 1);
     assert.match(result.relationships[0].dynamic, /Relationship between Alice and Bob/);
     assert.match(result.relationships[0].dynamic, /trust one another with the archive key/);
+});
+
+test('relationship description normalization keeps abbreviated titles and sentence punctuation', () => {
+    const dynamic = 'Relationship between Kim Cardano and Ms. Kurosawa: Ms. Kurosawa calls on Tatsuya at 5 p.m. Kim freezes, then recovers.';
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Kim Cardano', to: 'Ms. Kurosawa', kind: 'student-teacher', status: 'formal', dynamic, importance: 3,
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 0);
+    assert.equal(result.relationships[0].dynamic, dynamic);
+});
+
+test('relationship description normalization repeats without growing', () => {
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Tatsuya Kanzaki', to: 'Mr. Atkins', kind: 'student-teacher', status: 'casual', importance: 3,
+        dynamic: 'Relationship between Tatsuya Kanzaki and Mr. Atkins: Mr. Atkins is his homeroom teacher. Tatsuya answers roll lazily.',
+    });
+    result.relationships.push({
+        targetId: '', from: 'Kim Cardano', to: 'Mr. Sato', kind: 'student-teacher', status: 'formal', importance: 3,
+        dynamic: 'He calls her Cardano-san.',
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 1);
+    const saved = result.relationships.map(item => item.dynamic);
+    assert.deepEqual(saved, [
+        'Relationship between Tatsuya Kanzaki and Mr. Atkins: Mr. Atkins is his homeroom teacher. Tatsuya answers roll lazily.',
+        'Relationship between Kim Cardano and Mr. Sato: He calls her Cardano-san.',
+    ]);
+    // Every save normalizes again. A later pass must keep what the first one wrote.
+    for (let pass = 0; pass < 3; pass++) assert.equal(normalizeRelationshipDescriptions(result), 0);
+    assert.deepEqual(result.relationships.map(item => item.dynamic), saved);
+});
+
+test('relationship descriptions recover from the split titles and repeated leads left by earlier versions', () => {
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Kim Cardano', to: 'Ms. Kurosawa', kind: 'student-teacher', status: 'formal', importance: 3,
+        dynamic: 'Relationship between Kim Cardano and Ms. Kurosawa: Relationship between Kim Cardano and Ms.; Kurosawa: Relationship between Kim Cardano and Ms.; Kurosawa: Ms.; Kurosawa notes Kim Cardano and Tatsuya Kanzaki comparing notes and calls on Tatsuya.; Kim freezes at the attention before composing herself.',
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 1);
+    assert.equal(result.relationships[0].dynamic, 'Relationship between Kim Cardano and Ms. Kurosawa: Ms. Kurosawa notes Kim Cardano and Tatsuya Kanzaki comparing notes and calls on Tatsuya. Kim freezes at the attention before composing herself.');
+});
+
+test('a relationship description keeps initials and abbreviations that precede a semicolon', () => {
+    const body = 'Elara signed the charter as E.H.; the Board ratified it at 5 p.m.; Draco kept his copy, etc.; Pansy noticed.';
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Elara Honda', to: 'Albus Dumbledore', kind: 'Headmistress and Headmaster', status: 'cooperative', dynamic: body, importance: 3,
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 1);
+    assert.equal(result.relationships[0].dynamic, `Relationship between Elara Honda and Albus Dumbledore: ${body}`);
+});
+
+test('a relationship description loses the lead that stayed after an endpoint was renamed', () => {
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Hero Party', to: 'Elizabeth', kind: 'traveling companions', status: 'active', importance: 3,
+        dynamic: 'Relationship between Hero Party handcart and Elizabeth: Relationship between Hero Party and Elizabeth: Elizabeth is traveling alongside the newly formed party.',
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 1);
+    assert.equal(result.relationships[0].dynamic, 'Relationship between Hero Party and Elizabeth: Elizabeth is traveling alongside the newly formed party.');
+});
+
+test('a relationship lead in the middle of a description moves to the front', () => {
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Elara Honda', to: 'Pansy Parkinson', kind: 'housemates', status: 'fearful', importance: 3,
+        dynamic: 'Pansy avoids Elara’s gaze; Relationship between Elara Honda and Pansy Parkinson: Pansy silently seethes two rows ahead.',
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 1);
+    assert.equal(result.relationships[0].dynamic, 'Relationship between Elara Honda and Pansy Parkinson: Pansy avoids Elara’s gaze; Pansy silently seethes two rows ahead.');
+});
+
+test('a relationship description that opens with another pair keeps that opening', () => {
+    const dynamic = 'Relationship between Draco Malfoy and Pansy Parkinson: Pansy avoids Elara Honda to stay in Draco Malfoy’s good graces.';
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Elara Honda', to: 'Pansy Parkinson', kind: 'housemates', status: 'fearful', dynamic, importance: 3,
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 0);
+    assert.equal(result.relationships[0].dynamic, dynamic);
+});
+
+test('a relationship description loses leads in shorter words, in a later clause, and cut off by the length limit', () => {
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Setsuko Uchiha', to: 'Retired chūnin', kind: 'shinobi and retiree', status: 'cordial', importance: 3,
+        dynamic: 'Relationship between Setsuko Uchiha and Retired chūnin: Relationship between Setsuko and the retired chūnin: He offers a dry acknowledgment of her day.',
+    });
+    result.relationships.push({
+        targetId: '', from: 'Toska', to: 'Instructor Maren', kind: 'trainer and trainee', status: 'assessing', importance: 3,
+        dynamic: 'Relationship between Toska and Instructor Maren: Maren is the training master assessing Toska; Relationship between Maren and Toska: Maren monitors Toska’s form from the tier entrance.',
+    });
+    result.relationships.push({
+        targetId: '', from: 'Dr. Hssik', to: 'Lucia', kind: 'doctor and patient', status: 'active', importance: 3,
+        dynamic: 'Relationship between Dr. Hssik and Lucia: Relationship between Dr. Hssik and Luci',
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 3);
+    assert.deepEqual(result.relationships.map(item => item.dynamic), [
+        'Relationship between Setsuko Uchiha and Retired chūnin: He offers a dry acknowledgment of her day.',
+        'Relationship between Toska and Instructor Maren: Maren is the training master assessing Toska; Maren monitors Toska’s form from the tier entrance.',
+        'Relationship between Dr. Hssik and Lucia: doctor and patient; active',
+    ]);
+    assert.equal(normalizeRelationshipDescriptions(result), 0);
+});
+
+test('a lead behind the opening lead goes when it still names the record’s pair by another name', () => {
+    const squad = 'Relationship between Kakashi Hatake and Naruto Uzumaki, Setsuko Uchiha, Sakura Haruno: ';
+    const pilot = 'Relationship between Darth Lucifer and Loyalist Pilot: ';
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Kakashi Hatake', to: 'Naruto Uzumaki, Setsuko Uchiha, Sakura Haruno', kind: 'teacher and students', status: 'assessing', importance: 3,
+        dynamic: `${squad}Relationship between Kakashi Hatake and Team 7: Kakashi is their jōnin sensei.`,
+    });
+    result.relationships.push({
+        targetId: '', from: 'Darth Lucifer', to: 'Loyalist Pilot', kind: 'commander and pilot', status: 'active', importance: 3,
+        dynamic: `${pilot}Relationship between Darth Darth Lucas and Loyalist pilot: Lucas issues direct commands; Relationship between Darth Darth Lucas and Loyalist Pilot: Lucas gives operational orders.`,
+    });
+    // A later lead that names two other people is information, not repetition.
+    const others = 'Relationship between Elara Honda and Pansy Parkinson: Pansy avoids Elara; Relationship between Draco Malfoy and Millicent Bulstrode: they are allies.';
+    result.relationships.push({
+        targetId: '', from: 'Elara Honda', to: 'Pansy Parkinson', kind: 'housemates', status: 'fearful', dynamic: others, importance: 3,
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 2);
+    assert.deepEqual(result.relationships.map(item => item.dynamic), [
+        `${squad}Kakashi is their jōnin sensei.`,
+        `${pilot}Lucas issues direct commands; Lucas gives operational orders.`,
+        others,
+    ]);
+});
+
+test('a closing sentence that merely starts with “Relationship between” is description, not a cut-off lead', () => {
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Ann', to: 'Bob', kind: 'friends', status: 'strained', importance: 3,
+        dynamic: 'They met twice; Relationship between them grew strained',
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 1);
+    assert.equal(result.relationships[0].dynamic, 'Relationship between Ann and Bob: They met twice; Relationship between them grew strained');
+});
+
+test('a repeated lead is only dropped from a relative clause, never from a restated subject', () => {
+    const dynamic = 'Relationship between Toska and Nima: Nima serves Toska as her attendant; Nima serves Toska with practical care during the feast, replaces her water goblet, and visibly relaxes.';
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Toska', to: 'Nima', kind: 'lady and attendant', status: 'active', dynamic, importance: 3,
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 0);
+    assert.equal(result.relationships[0].dynamic, dynamic);
+});
+
+test('a lead stays word for word when it differs from the endpoints only by a leading article', () => {
+    const dynamic = 'Relationship between Lucas and the Hostage camp: Vosk commands soldiers who hold the camp’s families at gunpoint.';
+    const result = extraction();
+    result.relationships.push({
+        targetId: '', from: 'Lucas', to: 'Hostage camp', kind: 'occupation', status: 'active', dynamic, importance: 3,
+    });
+
+    assert.equal(normalizeRelationshipDescriptions(result), 0);
+    assert.equal(result.relationships[0].dynamic, dynamic);
+});
+
+test('an attributed fact keeps the abbreviated title of the person its sentence names', () => {
+    const value = 'Mr. Atkins knows about the inspection. Kim doesn’t.';
+    const result = extraction();
+    result.facts.push({
+        targetId: '', subject: 'Kim Cardano', predicate: 'knowledge of the inspection', value,
+        category: 'belief', importance: 3, persistence: 'persistent',
+    });
+
+    sanitizeReconciliationMetadata(result, {
+        entities: [
+            { name: 'Kim Cardano', type: 'person', aliases: [] },
+            { name: 'Mr. Atkins', type: 'person', aliases: ['Atkins'] },
+        ],
+        facts: [], states: [], relationships: [], threads: [], backgrounds: [],
+    });
+
+    assert.equal(result.facts[0].value, value);
 });
 
 test('state transitions use the canonical stored value as their previous value', () => {

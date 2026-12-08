@@ -860,6 +860,15 @@ test('different biographical facts remain separate during description compaction
     assert.equal(target.entities[0].description, established);
 });
 
+test('description compaction keeps the abbreviated title that opens each sentence', () => {
+    const target = world();
+    const established = 'Ms. Kurosawa teaches modern literature. Ms. Kurosawa calls on Tatsuya to read. Ms. Kurosawa praises Kim Cardano.';
+    target.entities.push({ name: 'Ms. Kurosawa', type: 'person', aliases: [], importance: 4, description: established });
+
+    assert.equal(compactRepeatedEntityDescriptions(target), 0);
+    assert.equal(target.entities[0].description, established);
+});
+
 test('equivalent concealed-identity knowledge boundaries collapse to one canonical fact', () => {
     const target = world();
     target.entities.push(
@@ -1073,6 +1082,28 @@ test('stored relationship compaction removes a repeated command lead with an art
 
     compactDuplicateMemoryRecords(target);
     assert.equal(target.relationships[0].dynamic, 'Doctor Vale commands the Archive Pilot, who maintains the approach; Archive Pilot opens the hatch.');
+});
+
+test('a kept role clause does not carry its relationship lead into the next description', () => {
+    const target = world();
+    const meta = { chatKey: 'roleplay', from: 8, to: 15, allowStateUpdates: true };
+    const people = [
+        { name: 'Elara Honda', type: 'person', aliases: [], description: 'A Hogwarts Headmistress.', importance: 5 },
+        { name: 'Pansy Parkinson', type: 'person', aliases: [], description: 'A Slytherin student.', importance: 4 },
+    ];
+    const pair = { from: 'Elara Honda', to: 'Pansy Parkinson', kind: 'teacher and student', status: 'fearful', importance: 4 };
+    mergeExtraction(target, extraction({ entities: people, events: [], relationships: [{
+        ...pair, dynamic: 'Relationship between Elara Honda and Pansy Parkinson: Elara Honda is Pansy Parkinson’s teacher. Pansy avoids her gaze.',
+    }] }), meta);
+    assert.equal(target.relationships[0].dynamic, 'Relationship between Elara Honda and Pansy Parkinson: Elara Honda is Pansy Parkinson’s teacher. Pansy avoids her gaze.');
+
+    mergeExtraction(target, extraction({ entities: people, events: [], relationships: [{
+        ...pair, targetId: target.relationships[0].id,
+        dynamic: 'Relationship between Elara Honda and Pansy Parkinson: Pansy silently seethes two rows ahead in Transfiguration.',
+    }] }), { ...meta, from: 16, to: 23 });
+
+    assert.equal(target.relationships.length, 1);
+    assert.equal(target.relationships[0].dynamic, 'Elara Honda is Pansy Parkinson’s teacher; Pansy silently seethes two rows ahead in Transfiguration.');
 });
 
 test('composite identity evidence upgrades a placeholder relationship in place', () => {
@@ -1295,6 +1326,29 @@ test('later knowledge of the same subject adds detail without erasing establishe
     const record = target.facts.find(item => item.id === stableId);
     assert.match(record.value, /Jedi Master and former Jedi Council member/iu);
     assert.match(record.value, /apprentice named Lucas Alcazar/iu);
+});
+
+test('added knowledge keeps a sentence that follows an abbreviated title', () => {
+    const target = world();
+    mergeExtraction(target, extraction({
+        facts: [{
+            subject: 'Kim Cardano', predicate: 'knowledge of Ms. Vance',
+            value: 'Ms. Vance grades her English drills herself. Kim calms down when praised.',
+            category: 'knowledge', importance: 4, persistence: 'persistent',
+        }], events: [],
+    }), { chatKey: 'roleplay', from: 0, to: 7, allowStateUpdates: true });
+    const stableId = target.facts[0].id;
+
+    mergeExtraction(target, extraction({
+        facts: [{
+            targetId: stableId, subject: 'Kim Cardano', predicate: 'knowledge of Ms. Vance',
+            value: 'Ms. Vance warned her about overthinking punctuation.',
+            category: 'knowledge', importance: 4, persistence: 'persistent',
+        }], events: [],
+    }), { chatKey: 'roleplay', from: 8, to: 15, allowStateUpdates: true });
+
+    const record = target.facts.find(item => item.id === stableId);
+    assert.equal(record.value, 'Ms. Vance grades her English drills herself. Kim calms down when praised. Ms. Vance warned her about overthinking punctuation.');
 });
 
 test('newly established knowledge replaces an older negative clause for the same canonical topic', () => {
