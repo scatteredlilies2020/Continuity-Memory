@@ -1,6 +1,8 @@
 // Local status/storage requests need a bounded browser wait, including body
 // reads. Model generation belongs to detached jobs and has a progress watchdog.
-export async function localRequest(url, options = {}, timeoutMs = 15000) {
+// Termux devices share one CPU between the browser and the server, so status
+// and storage writes can take well over 15 s under load.
+export async function localRequest(url, options = {}, timeoutMs = 45000) {
     const controller = new AbortController();
     const abort = () => controller.abort(options.signal.reason);
     if (options.signal?.aborted) abort();
