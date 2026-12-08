@@ -356,11 +356,16 @@ test('storage upkeep removes temporary files left by interrupted saves once they
         if (ageDays) await fs.utimes(file, new Date(Date.now() - ageDays * DAY), new Date(Date.now() - ageDays * DAY));
         return file;
     };
+    // The random part was 8 hex characters in earlier versions and is 12 now.
     const expired = [await write(path.join(dirs.worlds, `test-world.json.15464.a3bc8c36d1e2.tmp`), 20),
-        await write(path.join(directory, `facts-packed-0000-aaaaaaaaaaaaaaaa.json.15464.a3bc8c36d1e2.tmp`), 20)];
+        await write(path.join(dirs.worlds, `test-world.json.3484.2871cc93.tmp`), 20),
+        await write(path.join(directory, `facts-packed-0000-aaaaaaaaaaaaaaaa.json.15464.a3bc8c36d1e2.tmp`), 20),
+        await write(path.join(directory, `facts-packed-0000-aaaaaaaaaaaaaaaa.json.20148.85298c6a.tmp`), 20)];
     const young = await write(path.join(dirs.worlds, `test-world.json.15464.b3bc8c36d1e2.tmp`), 0);
     // An unfinished save from moments ago is indistinguishable from one in progress.
-    const unrelated = [await write(path.join(dirs.worlds, 'notes.tmp'), 20), await write(path.join(dirs.worlds, 'test-world.json.abc.a3bc8c36d1e2.tmp'), 20)];
+    const unrelated = [await write(path.join(dirs.worlds, 'notes.tmp'), 20), await write(path.join(dirs.worlds, 'test-world.json.abc.a3bc8c36d1e2.tmp'), 20),
+        await write(path.join(dirs.worlds, 'test-world.json.15464.a3bc8c.tmp'), 20), await write(path.join(dirs.worlds, 'test-world.json.15464.A3BC8C36D1E2.tmp'), 20),
+        await write(path.join(dirs.worlds, 'test-world.json.15464.a3bc8c36d1e2.bak'), 20)];
     const warn = console.warn;
     console.warn = () => {};
     try { await maintainStorageRetention(dirs); } finally { console.warn = warn; }

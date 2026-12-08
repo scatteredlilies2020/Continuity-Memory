@@ -8,9 +8,10 @@ const DAY_MS = 86400000;
 const WORLD_ID = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const SHARD_FILE = /^[A-Za-z][A-Za-z0-9-]*-\d{4,}-[a-f0-9]{16}\.json$/;
 // An atomic save writes "<file>.<pid>.<random>.tmp" and renames it. A save
-// that SillyTavern did not finish leaves that temporary file behind.
-const TEMPORARY_FILE = /^[a-z0-9][a-z0-9_-]{0,79}\.json\.\d+\.[a-f0-9]{12}\.tmp$/;
-const TEMPORARY_SHARD = /^[A-Za-z][A-Za-z0-9-]*-\d{4,}-[a-f0-9]{16}\.json\.\d+\.[a-f0-9]{12}\.tmp$/;
+// that SillyTavern did not finish leaves that temporary file behind. Earlier
+// versions used a shorter random part, so its length is not fixed here.
+const TEMPORARY_FILE = /^[a-z0-9][a-z0-9_-]{0,79}\.json\.\d+\.[a-f0-9]{8,32}\.tmp$/;
+const TEMPORARY_SHARD = /^[A-Za-z][A-Za-z0-9-]*-\d{4,}-[a-f0-9]{16}\.json\.\d+\.[a-f0-9]{8,32}\.tmp$/;
 // Common to supported sharded formats. A truncated-but-valid JSON object must
 // not make an entire missing book look unreferenced. Later books stay optional.
 const REQUIRED_BOOKS = ['entities', 'facts', 'events', 'capsules', 'scene', 'sources'];
