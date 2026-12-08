@@ -4,8 +4,10 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { isWorldBoundToOtherConversation, rankSuperiorSyncedWorlds, resolveMissingWorldBinding } from '../extension/chat-ownership.js';
 import { buildEmbeddingDocuments } from '../extension/embedding-index.js';
-import { alignWorldToChat, collectFingerprintMessages, fingerprintMessage } from '../extension/message-digest.js';
-import { freshResetResiduals, mergeExtraction } from '../extension/memory-model.js';
+import { latestCompleteDigestMessageIndex, partitionDigestStabilityBuffer } from '../extension/digest-policy.js';
+import { alignWorldToChat, collectFingerprintMessages, collectMemoryEligibleMessages, fingerprintMessage } from '../extension/message-digest.js';
+import { freshResetResiduals, mergeExtraction, promoteStoredTailSnapshot } from '../extension/memory-model.js';
+import { normalizeRelationshipDescriptions } from '../extension/reconciliation-policy.js';
 import { recoverTruncatedChatPrefix } from '../extension/branch-cache.js';
 import { ATTACHMENT_HISTORY_KEY, attachmentSelection, readAttachmentHistory, verifyAttachmentRestore } from '../extension/attachment-history.js';
 
@@ -244,6 +246,51 @@ test('bound-world loading stops if disabled before its storage response returns'
     assert.equal(await h.scope.loadBoundWorld(), null);
     assert.deepEqual(h.calls.embed, []);
     assert.deepEqual(h.calls.save, []);
+});
+
+const repairedHayashida = 'Relationship between Mr. Hayashida and Kim Cardano: Mr. Hayashida treats Kim Cardano as a capable transfer student.';
+// A memory as an earlier version stored it: the lead repeated on every save, and a title cut in two.
+function openableMemory() {
+    const h = harness();
+    Object.assign(h.scope, {
+        normalizeRelationshipDescriptions, promoteStoredTailSnapshot, collectMemoryEligibleMessages, partitionDigestStabilityBuffer,
+        latestCompleteDigestMessageIndex, reconnectDetachedExtraction: () => {},
+    });
+    h.saved.get('bound').relationships = [
+        { id: 'relationship_hayashida', from: 'Mr. Hayashida', to: 'Kim Cardano', kind: 'student-teacher', status: 'welcoming', importance: 4,
+            dynamic: 'Relationship between Mr. Hayashida and Kim Cardano: Relationship between Mr.; Hayashida and Kim Cardano: Relationship between Mr.; Hayashida and Kim Cardano: Mr.; Hayashida treats Kim Cardano as a capable transfer student.' },
+        { id: 'relationship_takahashi', from: 'Takahashi', to: 'Kim Cardano', kind: 'classmates', status: 'casual', importance: 2,
+            dynamic: 'Takahashi jokes to Kim Cardano that a dictator’s child might have bodyguards.' },
+    ];
+    install(engine, 'loadBoundWorld', h.scope);
+    return h;
+}
+
+test('opening a memory repairs its stored relationship descriptions and stores that once', async () => {
+    const h = openableMemory();
+
+    const world = await h.scope.loadBoundWorld();
+
+    assert.equal(world.relationships[0].dynamic, repairedHayashida);
+    assert.equal(world.relationships[1].dynamic, 'Takahashi jokes to Kim Cardano that a dictator’s child might have bodyguards.');
+    assert.equal(h.scope.runtime.world.relationships[0].dynamic, repairedHayashida);
+    assert.equal(h.calls.save.length, 1);
+    assert.equal(h.saved.get('bound').relationships[0].dynamic, repairedHayashida);
+    assert.equal(h.saved.get('bound').revision, 3);
+
+    // Nothing is left to repair, so opening it again stores nothing.
+    await h.scope.loadBoundWorld();
+    assert.equal(h.calls.save.length, 1);
+});
+
+test('a repair that cannot be stored still reaches the memory that was opened', async () => {
+    const h = openableMemory();
+    h.scope.api.saveWorld = async () => { throw Object.assign(new Error('Revision conflict'), { status: 409 }); };
+
+    const world = await h.scope.loadBoundWorld();
+
+    assert.equal(world.relationships[0].dynamic, repairedHayashida);
+    assert.equal(h.scope.runtime.world.relationships[0].dynamic, repairedHayashida);
 });
 
 test('erase and rebuild persist an opt-out before writing verified-empty memory', async () => {
