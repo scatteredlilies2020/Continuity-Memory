@@ -1404,8 +1404,10 @@ function relationshipRowBody(item) {
         .map(value => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).sort((a, b) => b.length - a.length);
     let description = plain(item.dynamic);
     if (ends.length === 2) {
-        description = description.replace(new RegExp(
-            `^\\s*Relationship between (?:${ends.join('|')}) and (?:${ends.join('|')})\\s*:\\s*`, 'iu'), '');
+        // Until its memory is saved again, a stored description can still open
+        // with the lead more than once.
+        const lead = new RegExp(`^\\s*Relationship between (?:${ends.join('|')}) and (?:${ends.join('|')})\\s*:\\s*`, 'iu');
+        for (let stripped = description.replace(lead, ''); stripped !== description; stripped = description.replace(lead, '')) description = stripped;
     }
     const type = plain(item.kind);
     const status = plain(item.status);

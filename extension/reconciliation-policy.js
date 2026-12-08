@@ -334,6 +334,43 @@ function cleanText(value) {
     return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
+// The period in “Mr. Atkins”, “J. K. Rowling” or “5 p.m.” ends no sentence.
+const ABBREVIATION_END = /(?:\b(?:etc|vs|Mr|Ms|Mrs|Mx|Messrs|Dr|Drs|Prof|Profs|Sr|Jr|St|Sta|Lt|Mt|Gen|Col|Capt|Rev|Hon|Pres|Gov|Sgt|Cpl|Pvt|Maj|Adm|Cdr|Inc|Ltd|Co|Corp|Vol|Ch|Pt|No|Fig)\.|\b[\p{L}]\.)$/u;
+
+// Joining the result with one space gives the text back unchanged.
+export function splitSentences(value) {
+    const parts = cleanText(value).split(/(?<=[.!?])\s+/u);
+    const sentences = [];
+    for (let index = 0; index < parts.length; index++) {
+        const sentence = cleanText(parts[index]);
+        if (!sentence) continue;
+        if (ABBREVIATION_END.test(sentence) && parts[index + 1] !== undefined) {
+            parts[index + 1] = `${sentence} ${parts[index + 1]}`;
+            continue;
+        }
+        sentences.push(sentence);
+    }
+    return sentences;
+}
+
+// A clause ends at a sentence end or a semicolon. Each keeps its separator, so
+// text that needs no other change keeps the punctuation it already had.
+export function splitClauses(value) {
+    const parts = cleanText(value).split(/(\s*;\s*|(?<=[.!?])\s+)/u);
+    const clauses = [];
+    for (let index = 0; index < parts.length; index += 2) {
+        const clause = cleanText(parts[index]);
+        const separator = parts[index + 1] ?? '';
+        if (!clause) continue;
+        if (!separator.includes(';') && ABBREVIATION_END.test(clause) && parts[index + 2] !== undefined) {
+            parts[index + 2] = `${clause} ${parts[index + 2]}`;
+            continue;
+        }
+        clauses.push({ text: clause, separator: separator.includes(';') ? '; ' : ' ' });
+    }
+    return clauses;
+}
+
 function identityReferenceParts(value) {
     return cleanText(value).split(/\s*(?:\/|\||;)\s*/u).map(cleanText).filter(Boolean);
 }
@@ -2573,24 +2610,101 @@ function textMentionsCanonicalName(value, name) {
         && new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped(target)}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(source));
 }
 
+// Earlier versions cut a description after every period and joined the pieces
+// with “; ”. Only that leaves “dead.; ” or “Mr.; ”. “A.D.; ”, “etc.; ” and
+// “Jr.; ” are writing and stay as they are.
+const JOINED_AFTER_SENTENCE_END = /(?<![\p{L}\p{N}.])((?:[\p{L}\p{N}]\.)*[\p{L}\p{N}]+['’]*)([.!?]);\s*/gu;
+const INITIALISM = /^(?:[\p{L}\p{N}]\.)+[\p{L}\p{N}]$/u;
+const ABBREVIATION_BEFORE_SEMICOLON = /^(?:etc|vs|Jr|Sr)$/iu;
+
+function repairJoinedSentenceEnds(value) {
+    return cleanText(value).replace(JOINED_AFTER_SENTENCE_END, (joined, token, punctuation) =>
+        (INITIALISM.test(token) || ABBREVIATION_BEFORE_SEMICOLON.test(token) ? joined : `${token}${punctuation} `));
+}
+
+function nameTokens(value) {
+    return normalized(value).replace(/[^\p{L}\p{N}\s]+/gu, ' ').split(/\s+/u)
+        .filter(token => token && !/^(?:the|a|an)$/u.test(token));
+}
+
+// “Hero Party handcart”, “Instructor Maren” and “the retired chūnin” each name
+// an endpoint with the words it had, or has, around its core name.
+function sameNameStem(left, right) {
+    const leftTokens = nameTokens(left);
+    const rightTokens = nameTokens(right);
+    const [shorter, longer] = leftTokens.length <= rightTokens.length ? [leftTokens, rightTokens] : [rightTokens, leftTokens];
+    return shorter.length > 0 && longer.some((_, start) =>
+        longer.slice(start, start + shorter.length).every((token, index) => token === shorter[index]));
+}
+
+// The same name, allowing a leading article and letter case.
+function sameEndpointName(left, right) {
+    const leftTokens = nameTokens(left);
+    const rightTokens = nameTokens(right);
+    return leftTokens.length > 0 && leftTokens.length === rightTokens.length
+        && leftTokens.every((token, index) => token === rightTokens[index]);
+}
+
+// Remove every lead of this pair, wherever an earlier merge left one: at the
+// front, behind another lead, in a later clause, or in other words than the
+// endpoints now have (a shorter name or a former name). A lead directly behind
+// the opening lead, and its repeats, were written for this same record at
+// another time. A lead that names somebody else is information and stays.
+export function withoutRelationshipLeads(value, from, to) {
+    const source = cleanText(value);
+    const names = [from, to].map(cleanText);
+    if (!source || names.some(name => !name)) return source;
+    const namesEndpoint = named => names.some(name => sameNameStem(named, name));
+    const pairKeys = (left, right) => [
+        [...nameTokens(left), 'and', ...nameTokens(right)].join(' '),
+        [...nameTokens(right), 'and', ...nameTokens(left)].join(' '),
+    ];
+    const redundant = new Set();
+    const opening = /^\s*Relationship between (.+?) and (.+?):\s*/iu;
+    for (let depth = 0, rest = source, match = rest.match(opening); match; depth++, rest = rest.slice(match[0].length), match = rest.match(opening)) {
+        if (depth > 0 && (namesEndpoint(match[1]) || namesEndpoint(match[2]))) redundant.add(pairKeys(match[1], match[2]).join('|'));
+    }
+    return source.replace(/(?<=^|[;,!.!?:] )\s*Relationship between (.+?) and (.+?):\s*/gu, (lead, left, right) => {
+        const samePair = namesEndpoint(left) && namesEndpoint(right);
+        return samePair || redundant.has(pairKeys(left, right).join('|')) ? ' ' : lead;
+    }).replace(/ {2,}/gu, ' ').trim();
+}
+
+// The length limit could cut a repeated lead off before its colon. Such a rest
+// is the beginning of the pair’s own lead and nothing else.
+function dropCutOffLead(dynamic, from, to) {
+    const leads = [`Relationship between ${from} and ${to}`, `Relationship between ${to} and ${from}`].map(normalized);
+    return cleanText(dynamic.replace(/(?:^|[;:] )([^;:!?]*)$/u, (tail, fragment) => {
+        const cut = normalized(fragment);
+        return cut && leads.some(lead => lead.startsWith(cut)) ? '' : tail;
+    }));
+}
+
 function compactRepeatedRelationshipLead(dynamic, from, to) {
-    const clauses = cleanText(dynamic).split(/\s*;\s*|(?<=[.!?])\s+/u).map(cleanText).filter(Boolean);
-    if (clauses.length < 2) return cleanText(dynamic);
+    const source = cleanText(dynamic);
+    const clauses = splitClauses(source);
+    if (clauses.length < 2) return source;
     const names = [from, to].map(escaped).join('|');
-    const leadPattern = new RegExp(`^((?:${names})\\s+(?:commands?|controls?|employs?|guards?|mentors?|trains?|serves?|supports?|protects?|follows?|assists?)\\s+(?:the\\s+|an?\\s+)?(?:${names}))\\s*,?\\s+(?:who\\s+)?(.+)$`, 'iu');
+    // Only “A serves B, who …; A serves B, who …” can drop its second lead: the
+    // relative clause continues about B. “B serves A with care; B serves A at
+    // the feast” restates the subject, and rewriting it would hand B the action.
+    const leadPattern = new RegExp(`^((?:${names})\\s+(?:commands?|controls?|employs?|guards?|mentors?|trains?|serves?|supports?|protects?|follows?|assists?)\\s+(?:the\\s+|an?\\s+)?(?:${names}))\\s*,?\\s+who\\s+(.+)$`, 'iu');
     const seen = new Set();
-    const compacted = clauses.map(clause => {
+    let compacted = false;
+    const output = clauses.map(({ text: clause, separator }) => {
         const match = clause.match(leadPattern);
-        if (!match) return clause;
+        if (!match) return clause + separator;
         const lead = normalized(match[1]);
         if (!seen.has(lead)) {
             seen.add(lead);
-            return clause;
+            return clause + separator;
         }
+        compacted = true;
         const object = [from, to].find(name => new RegExp(`${escaped(name)}$`, 'iu').test(cleanText(match[1]))) || to;
-        return `${object} ${cleanText(match[2])}`;
-    });
-    return compacted.join('; ');
+        return `${object} ${cleanText(match[2])}${separator}`;
+    }).join('');
+    // Nothing repeated: leave the punctuation exactly as the model wrote it.
+    return compacted ? cleanText(output) : source;
 }
 
 export function normalizeRelationshipDescriptions(result) {
@@ -2600,21 +2714,37 @@ export function normalizeRelationshipDescriptions(result) {
         const from = cleanText(item?.from);
         const to = cleanText(item?.to);
         if (!from || !to) continue;
-        let dynamic = cleanText(item?.dynamic);
-        for (const name of [from, to]) {
-            const tail = cleanText(name).split(/\s+/u).at(-1);
-            if (!tail) continue;
-            dynamic = dynamic.replace(new RegExp(`((?:^|[^\\p{L}\\p{N}])${escaped(name)})\\s+${escaped(tail)}(?=$|[^\\p{L}\\p{N}])`, 'giu'), '$1');
-        }
-        dynamic = compactRepeatedRelationshipLead(dynamic, from, to);
-        item.dynamic = dynamic;
-        if (dynamic && textMentionsCanonicalName(dynamic, from) && textMentionsCanonicalName(dynamic, to)) continue;
-        const prefix = `Relationship between ${from} and ${to}:`;
-        const fallback = [cleanText(item?.kind), cleanText(item?.status)].filter(Boolean).join('; ');
-        item.dynamic = `${prefix} ${dynamic || fallback || 'established connection.'}`.trim().slice(0, 1200);
-        normalizedDescriptions++;
+        const next = selfContainedRelationshipDescription(item, from, to);
+        if (next !== cleanText(item?.dynamic)) normalizedDescriptions++;
+        item.dynamic = next;
     }
     return normalizedDescriptions;
+}
+
+// Stable under repetition: whatever one pass writes, the next pass keeps. An
+// earlier version split after every period, so a mangled “Ms.; Kurosawa” no
+// longer named its endpoint, and every pass prepended another lead until the
+// description itself fell off the length limit.
+function selfContainedRelationshipDescription(item, from, to) {
+    const source = repairJoinedSentenceEnds(item?.dynamic);
+    // Keep the lead a description already opens with, word for word, when it
+    // names the endpoints as they are stored (“the Hostage camp” is “Hostage
+    // camp”). A lead in other words, an older name for instance, is rebuilt.
+    const opening = source.match(/^\s*Relationship between (.+?) and (.+?):\s*/u);
+    const keptLead = opening && [[opening[1], opening[2]], [opening[2], opening[1]]]
+        .some(([left, right]) => sameEndpointName(left, from) && sameEndpointName(right, to)) ? opening[0] : '';
+    let dynamic = dropCutOffLead(withoutRelationshipLeads(source, from, to), from, to);
+    for (const name of [from, to]) {
+        const tail = cleanText(name).split(/\s+/u).at(-1);
+        if (!tail) continue;
+        dynamic = dynamic.replace(new RegExp(`((?:^|[^\\p{L}\\p{N}])${escaped(name)})\\s+${escaped(tail)}(?=$|[^\\p{L}\\p{N}])`, 'giu'), '$1');
+    }
+    dynamic = compactRepeatedRelationshipLead(dynamic, from, to);
+    if (keptLead && dynamic) return cleanText(`${keptLead}${dynamic}`);
+    if (!keptLead && dynamic && textMentionsCanonicalName(dynamic, from) && textMentionsCanonicalName(dynamic, to)) return dynamic;
+    const fallback = [cleanText(item?.kind), cleanText(item?.status)].filter(Boolean).join('; ');
+    const lead = keptLead || `Relationship between ${from} and ${to}:`;
+    return cleanText(`${lead} ${dynamic || fallback || 'established connection.'}`).slice(0, 1200);
 }
 
 export function findRelationshipEndpointConflicts(result, world) {
@@ -2920,7 +3050,7 @@ function trimCrossHolderAttributedClauses(result, world) {
     for (const fact of result.facts) {
         if (!AUDIT_ATTRIBUTED_CATEGORY.test(cleanText(fact?.category))) continue;
         const holder = canonicalMention(index, fact?.subject);
-        const clauses = cleanText(fact?.value).split(/(?<=[.!?])\s+/u).filter(Boolean);
+        const clauses = splitSentences(fact?.value);
         if (!personEntity(holder) || clauses.length < 2) continue;
         const retained = [clauses[0]];
         for (const clause of clauses.slice(1)) {
@@ -4074,7 +4204,7 @@ function relationshipBackedEntityDescription(result, world, entity, messages) {
         }
         const dynamic = cleanText(relationship?.dynamic)
             .replace(/^Relationship between [^:]{2,180}:\s*/iu, '');
-        for (const clause of dynamic.split(/\s*;\s*|(?<=[.!?])\s+/u).map(cleanText).filter(Boolean)) {
+        for (const { text: clause } of splitClauses(dynamic)) {
             if (![...variants].some(value => new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped(value)}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(normalized(clause)))) continue;
             // A relationship clause may mention both endpoints. It can serve
             // as a biography only for its grammatical subject, never for a

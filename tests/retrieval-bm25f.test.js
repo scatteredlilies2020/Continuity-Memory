@@ -254,6 +254,10 @@ test('a relationship row names its pair once instead of repeating it inside the 
     const other = world({ relationships: [{ id: 'elsewhere', from: 'Ann', to: 'Bo', kind: 'ally', status: 'steady',
         dynamic: 'Relationship between Ann and Bob: they met.' }] });
     assert.match(buildMemoryPrompt(other, user('Ann and Bo meet.'), 3000).prompt, /Ann ↔ Bo: Description: Relationship between Ann and Bob: they met\./);
+    // A description that an earlier version saved with its lead twice loses every copy of it.
+    const repeated = world({ relationships: [{ id: 'again', from: 'Ann', to: 'Bob', kind: 'ally', status: 'steady',
+        dynamic: 'Relationship between Ann and Bob: Relationship between Ann and Bob: they met twice.' }] });
+    assert.match(buildMemoryPrompt(repeated, user('Ann and Bob meet.'), 3000).prompt, /Ann ↔ Bob: Description: they met twice\. Type: ally\. Status: steady\./);
 });
 
 test('one multiword addressee does not retrieve every speaker address', () => {
