@@ -100,6 +100,12 @@ export function planStoryMutationRecovery(story, messagesWithFingerprints, {
     updatedAt = new Date().toISOString(),
 } = {}) {
     if (!story || (!story.text && !story.rebuildIncomplete && !story.rebuildRestartPending)) return { changed: false };
+    // A recursive Chronicle frontier is rendered from Chronicle nodes, not from
+    // raw messages, so it carries no fingerprints. Its sources are verified by
+    // the structured repair, which replays the Chronicle when a Digest really
+    // diverges. Planning a Story rewind here would erase an intact frontier on
+    // any observed edit, swipe or delete signal, even when nothing changed.
+    if (story.storyFormat === 'recursive-chronicle-frontier' && story.sourceMode === 'chronicle') return { changed: false, verifiable: false };
     const messages = Array.isArray(messagesWithFingerprints) ? messagesWithFingerprints : [];
     const through = Number(story.to);
     const latest = messages.length ? Math.max(...messages.map(indexOf).filter(Number.isFinite)) : -1;

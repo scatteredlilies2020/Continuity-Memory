@@ -112,6 +112,17 @@ test('a legacy Story fails closed to a full rebuild after an observed mutation',
     assert.equal(recovery.story.rebuildTargetTo, 99);
 });
 
+test('a Chronicle frontier Story is not rewound by an observed source mutation', () => {
+    const story = { text: 'Intact recursive frontier', from: 0, to: 39, updatedAt: 'saved', sourceMode: 'chronicle',
+        sourcePolicyVersion: 1, storyFormat: 'recursive-chronicle-frontier', rebuiltFromRawChat: false,
+        rebuildIncomplete: false, rebuildRestartPending: false, nodeIds: ['c0-0-7'] };
+    for (const knownChangeFrom of [null, 0, 12]) {
+        assert.deepEqual(planStoryMutationRecovery(structuredClone(story), fingerprinted(messages(40)), {
+            mutationObserved: true, knownChangeFrom, updatedAt: 'repair',
+        }), { changed: false, verifiable: false });
+    }
+});
+
 test('deleting every eligible message removes rather than reusing Story content', () => {
     const story = advance(null, messages(64), 63);
     const recovery = planStoryMutationRecovery(story, [], { mutationObserved: true });
