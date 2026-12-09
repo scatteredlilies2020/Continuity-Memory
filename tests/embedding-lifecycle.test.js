@@ -530,9 +530,11 @@ test('an index that meets its coverage keeps serving replies while a memory buil
                 assert.equal((await h.api.queryEmbeddingMemory(current, [{ mes: 'What do I own?' }])).size, 5, 'a reply must read the stored vectors during the build');
                 await h.api.ensureGenerationEmbeddingIndex(current);
             }
-            // One more record drops coverage below 90%. The build holds vector
-            // writes, so the reply uses local recall without waiting or failing.
-            const short = { ...grown, revision: 3, facts: [...grown.facts, { id: 'relic-9', subject: 'Actor 9', predicate: 'holds', value: 'Relic 9' }] };
+            // A gap beyond one embedding batch is not servable. The build holds
+            // vector writes, so the reply uses local recall without waiting or
+            // failing instead of trying to close the gap itself.
+            const short = { ...grown, revision: 3, facts: [...grown.facts,
+                ...Array.from({ length: 41 }, (_, i) => ({ id: `relic-${i + 9}`, subject: `Actor ${i + 9}`, predicate: 'holds', value: `Relic ${i + 9}` }))] };
             assert.equal((await h.api.queryEmbeddingMemory(short, [{ mes: 'What do I own?' }])).size, 0);
             await h.api.ensureGenerationEmbeddingIndex(short);
             assert.equal(calls.includes('insert'), false, 'a reply must not resume vector writes');
