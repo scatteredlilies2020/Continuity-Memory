@@ -7,6 +7,7 @@ import { extractionResponseTokens } from '../extension/memory-response-policy.js
 import { assertCompleteExtractionRecords, extractionCompletenessFeedback, normalizeDigestNarrative } from '../extension/extraction-contract.js';
 import { parseJsonResponse } from '../extension/json-response.js';
 import { mergeExtraction } from '../extension/memory-model.js';
+import { validateExtractionProvenance } from '../extension/chronicle-provenance.js';
 
 const engine = await readFile(new URL('../extension/engine.js', import.meta.url), 'utf8');
 const start = engine.indexOf('async function extractChunk(');
@@ -129,6 +130,45 @@ test('schema-ignoring proxy retries include explicit definitions and JSON feedba
     assert.equal(requests[1].prompt, requests[1].fallback);
     assert.equal(requests[1].budget, null, 'Do not increase tokens just to fix wrappers.');
     assert.match(updates.at(-1).lastValidation, /Valid structured extraction after malformed-output retry/);
+});
+
+for (const corrected of [true, false]) test(`browser Digest ${corrected ? 'recovers from' : 'rejects repeated'} author-plan leakage in the emotional arc`, async () => {
+    const messages = [
+        { index: 7, name: 'Luke', isUser: true, text: 'OOC: Plan a quiz for a future scene.' },
+        { index: 8, name: 'Narrator', text: 'Luke grew cautious as Elara shifted from breathwork to drilling him in history.' },
+    ];
+    const supported = 'Luke grew cautious as Elara shifted from breathwork to history drills.';
+    const unsupported = 'Luke grew cautious as Elara shifted from breathwork to history drills and an announced quiz.';
+    let requests = 0;
+    let reviews = 0;
+    const { extract } = makeExtractor(async (prompt, _system, fallback, budget) => {
+        requests++;
+        assert.equal(budget, null, 'A provenance retry is not a capacity retry.');
+        if (requests === 2) {
+            assert.match(prompt, /announced quiz/);
+            assert.match(prompt, /keep only the supported part/);
+            assert.match(prompt, /Omit author-only planning notes from Digest prose and records/);
+            assert.equal(prompt, fallback);
+        }
+        const emotionalArc = requests === 2 && corrected ? supported : unsupported;
+        return JSON.stringify({ sceneCapsule: { opening: supported, emotionalArc } });
+    }, undefined, undefined, {
+        validateExtractionProvenance,
+        requestStructured: async prompt => {
+            reviews++;
+            const { flags, sources } = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+            assert.deepEqual(flags.map(flag => flag.sentence), [unsupported]);
+            const author = sources.find(source => source.text.startsWith('Author-level context'));
+            assert.match(author.text, /Plan a quiz for a future scene/);
+            return { assessments: [{ sentence: unsupported, violation: true,
+                reason: 'The author plans a quiz, but Elara does not announce it in-world.',
+                evidence: [{ source: author.source, quote: 'Plan a quiz for a future scene.' }] }] };
+        },
+    });
+    if (corrected) assert.deepEqual((await extract(messages)).sceneCapsule, { opening: supported, emotionalArc: supported });
+    else await assert.rejects(extract(messages), /Structured extraction failed after retries: OOC provenance violation confirmed/);
+    assert.equal(requests, 2);
+    assert.equal(reviews, corrected ? 1 : 2);
 });
 
 test('persistently truncated JSON never becomes a valid extraction', async () => {

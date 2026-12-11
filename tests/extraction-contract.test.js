@@ -181,6 +181,7 @@ test('custom and default extraction prompts include first-response checks in bot
         });
         for (const prompt of [result.prompt, result.fallbackPrompt]) {
             assert.ok(prompt.includes(contract.EXTRACTION_OUTPUT_CHECK));
+            assert.ok(prompt.includes(contract.DIGEST_AUTHOR_PLAN_RULE));
             assert.match(prompt, /entire JSON response, including the Digest narrative/);
             assert.doesNotMatch(prompt, /chronicleEntry/);
             assert.match(prompt, /soft target, not a minimum/);

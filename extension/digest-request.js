@@ -1,5 +1,5 @@
 import { planExtractionOutput } from './extraction-budget.js';
-import { formatStructuredResponseGuide, EXTRACTION_OUTPUT_CHECK, DIGEST_EXTRACTION_FIELD_GUIDE } from './extraction-contract.js';
+import { formatStructuredResponseGuide, EXTRACTION_OUTPUT_CHECK, DIGEST_EXTRACTION_FIELD_GUIDE, DIGEST_AUTHOR_PLAN_RULE } from './extraction-contract.js';
 import { formatExtractionMessages } from './extraction-context.js';
 import { buildExtractionSystemPrompt, DEFAULT_EXTRACTION_TASK_TEMPLATE, renderPromptTemplate, rewriteDigestNarrativeInstructions } from './prompts.js?template-literal=1&events-rule=1';
 import { canonicalFactReference } from './reconciliation-policy.js';
@@ -131,7 +131,7 @@ export function buildDigestPrompts(messages, world, { settings, chatKey, attribu
         : detail === 'detailed'
             ? 'Capture subtle recurring details, conditions, relationships, routines, rules, resources, and small changes as well as major developments, using whatever categories fit this scenario.'
             : 'Capture major developments and useful recurring or persistent details without recording filler.';
-    const taskTemplate = `${rewriteDigestNarrativeInstructions(settings.extractionTaskTemplate ?? DEFAULT_EXTRACTION_TASK_TEMPLATE)}\n\n${EXTRACTION_OUTPUT_CHECK}\n\n${output.guidance}`;
+    const taskTemplate = `${rewriteDigestNarrativeInstructions(settings.extractionTaskTemplate ?? DEFAULT_EXTRACTION_TASK_TEMPLATE)}\n\n${DIGEST_AUTHOR_PLAN_RULE}\n\n${EXTRACTION_OUTPUT_CHECK}\n\n${output.guidance}`;
     const taskValues = {
         detail: detailInstruction,
         messages: formatExtractionMessages(messages, attributionContext),
