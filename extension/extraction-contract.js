@@ -314,9 +314,11 @@ export function assertCompleteExtractionRecords(result) {
     return result;
 }
 
+export const DIGEST_AUTHOR_PLAN_RULE = 'Distinguish author-established facts and constraints from author-only plans for future writing. Preserve established canon and its limits as author-level context. Omit author-only planning notes from Digest prose and records; they do not establish an event, a character’s intention or announcement, or anyone’s knowledge. Record an in-world plan as a plan only when the excerpt independently depicts it. This applies even to short fields such as sceneCapsule.emotionalArc and closing.';
+
 export function extractionCompletenessFeedback(error) {
     if (error?.code === 'CM_OOC_PROVENANCE' || error?.code === 'CM_PROVENANCE_REVIEW_INVALID' || /OOC provenance violation/u.test(error?.message || '')) {
-        return `\n\nThe previous extraction failed source attribution: ${String(error.message).slice(0, 1200)}\nGenerate a corrected complete JSON extraction from the same excerpt. Preserve the author-level correction as canon using neutral narration. Do not invent a character's speech, realization, disclosure, or knowledge to explain an author note. Keep actual in-world speech and knowledge only when supported by the in-world excerpt. Return all required fields, not a patch.`;
+        return `\n\nThe previous extraction failed source attribution: ${String(error.message).slice(0, 1200)}\nGenerate a corrected complete JSON extraction from the same excerpt. Remove the unsupported claim wherever it appears; do not just rephrase it as another in-world development. If a sentence mixes supported developments with the unsupported claim, keep only the supported part. ${DIGEST_AUTHOR_PLAN_RULE} Keep actual in-world speech and knowledge only when supported by the in-world excerpt. Return all required fields, not a patch.`;
     }
     if (error?.code === 'CM_INCOMPLETE_RECORDS' && error.field === 'chronicleEntry') {
         return '\n\nThe previous response was rejected because chronicleEntry was a placeholder. Write complete prose from the excerpt itself: describe what happened or what the author established, in third person. A short excerpt can warrant just one grounded sentence. Keep author-only information separate from what characters say or know. Return the complete extraction with every required field, not just chronicleEntry. Do not pad or invent details.';
