@@ -636,3 +636,95 @@ test('a Chronicle limit memory already yielded to stays in force while it is reb
     assert.deepEqual(builds[2], { range: later, limit: 0 });
     assert.deepEqual(fixture.applied, ['Memory.']);
 });
+
+test('embedding retrieval pauses instead of cancelling when retries run out while the tab is hidden', async () => {
+    const listeners = new Map();
+    const doc = {
+        hidden: true,
+        addEventListener: (name, cb) => {
+            if (!listeners.has(name)) listeners.set(name, new Set());
+            listeners.get(name).add(cb);
+        },
+        removeEventListener: (name, cb) => listeners.get(name)?.delete(cb),
+    };
+    let attempts = 0;
+    const ranks = new Map([['fact:after-return', 1]]);
+    const fixture = interceptorFixture(null, chat, {
+        timeoutMs: 10,
+        lookup: async () => {
+            attempts++;
+            if (doc.hidden) throw new TypeError('Failed to fetch');
+            return ranks;
+        },
+    });
+    fixture.context.document = doc;
+    const aborted = [];
+    const run = fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.deepEqual(aborted, [], 'reply must not cancel while waiting for the user to return');
+    assert.equal(attempts, 3, 'background attempts run first, then pause for visibility');
+    assert.match(fixture.context.runtime.roleplayGate?.message || '', /paused while this tab is in the background/);
+    doc.hidden = false;
+    for (const cb of [...(listeners.get('visibilitychange') || [])]) cb();
+    await run;
+    assert.deepEqual(aborted, []);
+    assert.equal(attempts, 4);
+    assert.equal(fixture.selections[0].ranks, ranks);
+    assert.equal(listeners.get('visibilitychange')?.size || 0, 0);
+});
+
+test('RP Stop cancels immediately while embedding retrieval is paused for background visibility', async () => {
+    const listeners = new Map();
+    const doc = {
+        hidden: true,
+        addEventListener: (name, cb) => {
+            if (!listeners.has(name)) listeners.set(name, new Set());
+            listeners.get(name).add(cb);
+        },
+        removeEventListener: (name, cb) => listeners.get(name)?.delete(cb),
+    };
+    const fixture = interceptorFixture(null, chat, {
+        timeoutMs: 10,
+        lookup: async () => { throw new TypeError('Failed to fetch'); },
+    });
+    fixture.context.document = doc;
+    const aborted = [];
+    const run = fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
+    await new Promise(resolve => setTimeout(resolve, 40));
+    fixture.context.cancelGenerationRetrieval();
+    await withoutWaiting(run);
+    assert.deepEqual(aborted, [true]);
+    assert.deepEqual(fixture.applied, []);
+    assert.equal(listeners.get('visibilitychange')?.size || 0, 0);
+});
+
+test('a lookup interrupted by background suspension retries promptly without spending foreground retries', async () => {
+    let attempts = 0;
+    const ranks = new Map([['fact:recovered', 1]]);
+    const fixture = interceptorFixture(null, chat, { timeoutMs: 20 });
+    fixture.context.document = { hidden: false };
+    fixture.context.resolveRetrievalAssist = async () => {
+        attempts++;
+        if (attempts === 1) {
+            return {
+                ranks: new Map(), terms: [],
+                assist: { mode: 'local', requestedMode: 'embedding-hybrid', fallback: true, reason: 'embedding-timeout', retryable: true, backgroundSuspended: true, error: 'Embedding lookup timed out' },
+            };
+        }
+        if (attempts <= 3) {
+            return {
+                ranks: new Map(), terms: [],
+                assist: { mode: 'local', requestedMode: 'embedding-hybrid', fallback: true, reason: 'embedding-unavailable', retryable: true, error: '503 temporarily unavailable' },
+            };
+        }
+        return {
+            ranks, terms: [],
+            assist: { mode: 'embedding-hybrid', fallback: false, reason: 'semantic-and-local', semanticMatches: 1 },
+        };
+    };
+    const aborted = [];
+    await fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
+    assert.deepEqual(aborted, []);
+    assert.equal(attempts, 4, 'background interruption gets its own resume retry without shrinking the 3 foreground attempts');
+    assert.equal(fixture.selections[0].ranks, ranks);
+});

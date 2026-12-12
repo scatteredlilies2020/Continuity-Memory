@@ -2,6 +2,44 @@ import { embeddingDescriptorFilename, portableEmbeddingDescriptor, unavailableEm
 
 const STANDALONE_BASE = '/api/plugins/continuity-memory/vectors/native';
 const SILLYTAVERN_BASE = '/api/vector';
+// Local status/storage reads can exceed 15 s on shared-CPU mobile devices or
+// right as a backgrounded browser tab wakes up. Match localRequest's 45 s cap.
+export const EMBEDDING_PREPARE_TIMEOUT_MS = 45000;
+
+function isTransientPrepareError(error) {
+    if (!error) return false;
+    if (error.name === 'TimeoutError') return true;
+    const status = Number(error.status) || 0;
+    if (status && ![408, 425, 429, 502, 503, 504].includes(status)) return false;
+    return /timed? ?out|timeout|failed to fetch|load failed|network ?error|fetch failed|socket hang up|connection (?:closed|reset)|temporarily unavailable|bad gateway|gateway timeout|service unavailable/iu.test(String(error.message || ''));
+}
+
+function waitForVisiblePage(signal) {
+    signal?.throwIfAborted();
+    if (!globalThis.document?.hidden) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const cleanup = () => {
+            globalThis.document?.removeEventListener?.('visibilitychange', check);
+            globalThis.removeEventListener?.('pageshow', check);
+            globalThis.removeEventListener?.('focus', check);
+            signal?.removeEventListener?.('abort', stop);
+        };
+        const check = () => {
+            if (globalThis.document?.hidden) return;
+            cleanup();
+            resolve();
+        };
+        const stop = () => {
+            cleanup();
+            reject(signal.reason || new DOMException('Request stopped.', 'AbortError'));
+        };
+        globalThis.document?.addEventListener?.('visibilitychange', check);
+        globalThis.addEventListener?.('pageshow', check);
+        globalThis.addEventListener?.('focus', check);
+        signal?.addEventListener?.('abort', stop, { once: true });
+        check();
+    });
+}
 
 export async function vectorStorageError(route, response) {
     let detail = '';
@@ -102,15 +140,46 @@ export function createVectorStorageRequester(fetchFn = (...args) => fetch(...arg
         return response;
     };
     request.providerFor = collectionId => descriptors.get(collectionId)?.provider || null;
-    request.prepare = async (collectionId, options) => {
+    request.prepare = async (collectionId, options = {}) => {
         if (!portable) return;
-        const controller = new AbortController();
-        const cancel = () => controller.abort(options.signal?.reason);
-        if (options.signal?.aborted) cancel();
-        else options.signal?.addEventListener('abort', cancel, { once: true });
-        const timer = setTimeout(() => controller.abort(new DOMException('Synced embedding model check timed out.', 'TimeoutError')), 15000);
-        try { await load(collectionId, { ...options, signal: controller.signal }); }
-        finally { clearTimeout(timer); options.signal?.removeEventListener('abort', cancel); }
+        const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : EMBEDDING_PREPARE_TIMEOUT_MS;
+        let resumedOnce = false;
+        while (true) {
+            options.signal?.throwIfAborted();
+            const controller = new AbortController();
+            let timedOut = false;
+            let wasHidden = Boolean(globalThis.document?.hidden);
+            const noteHidden = () => { if (globalThis.document?.hidden) wasHidden = true; };
+            const notePageHide = () => { wasHidden = true; };
+            const cancel = () => controller.abort(options.signal?.reason);
+            if (options.signal?.aborted) cancel();
+            else options.signal?.addEventListener('abort', cancel, { once: true });
+            globalThis.document?.addEventListener?.('visibilitychange', noteHidden);
+            globalThis.addEventListener?.('pagehide', notePageHide);
+            const timer = setTimeout(() => {
+                timedOut = true;
+                controller.abort(new DOMException('Synced embedding model check timed out.', 'TimeoutError'));
+            }, timeoutMs);
+            try {
+                await load(collectionId, { ...options, signal: controller.signal });
+                return;
+            } catch (error) {
+                if (options.signal?.aborted) throw options.signal.reason || error;
+                const actualError = timedOut ? new DOMException('Synced embedding model check timed out.', 'TimeoutError') : error;
+                wasHidden ||= Boolean(globalThis.document?.hidden);
+                if (!resumedOnce && wasHidden && (timedOut || isTransientPrepareError(actualError))) {
+                    resumedOnce = true;
+                    await waitForVisiblePage(options.signal);
+                    continue;
+                }
+                throw actualError;
+            } finally {
+                clearTimeout(timer);
+                options.signal?.removeEventListener('abort', cancel);
+                globalThis.document?.removeEventListener?.('visibilitychange', noteHidden);
+                globalThis.removeEventListener?.('pagehide', notePageHide);
+            }
+        }
     };
     return request;
 }

@@ -3,9 +3,9 @@ import { buildEmbeddingDocuments, buildEmbeddingQuery, semanticRanksFromResponse
 import { resolveIndexedEmbeddingProvider } from './embedding-provider.js?portable-vectors=1';
 import { getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { onRuntimeChange, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
-import { createVectorStorageRequester, vectorStorageError } from './vector-storage-client.js?portable-vectors=1&cache-status=1';
+import { createVectorStorageRequester, vectorStorageError } from './vector-storage-client.js?portable-vectors=1&cache-status=1&embedding-resume=1';
 import { embeddingRetryDelay, isRetryableEmbeddingError } from './embedding-retry.js?v=0.15.0-testing.30';
-import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1';
+import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1';
 import { asRoleplayBlockingError } from './generation-policy.js?v=0.15.0-testing.30';
 import { embeddingCatchUpEligible, embeddingCoverageReady } from './embedding-policy.js?embedding-background=1&coverage-slack=1';
 import { embeddingCollectionId as collectionId } from './embedding-portability.js?branch-vectors=1';
@@ -29,10 +29,38 @@ const revisionRecords = new WeakMap();
 const VECTOR_REQUEST_TIMEOUT_MS = 45000;
 const EMBEDDING_INSERT_TIMEOUT_MS = 180000;
 const EMBEDDING_STALL_RESTART_DELAY_MS = 10000;
+const VECTOR_RESUME_GRACE_MS = 5000;
 let indexingControl = 'running';
 let memoryBuildHolds = 0;
 let memoryBuildEpoch = 0;
 const requestVectorStorage = createVectorStorageRequester();
+
+function waitForVisiblePage(signal) {
+    signal?.throwIfAborted();
+    if (!globalThis.document?.hidden) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const cleanup = () => {
+            globalThis.document?.removeEventListener?.('visibilitychange', check);
+            globalThis.removeEventListener?.('pageshow', check);
+            globalThis.removeEventListener?.('focus', check);
+            signal?.removeEventListener?.('abort', stop);
+        };
+        const check = () => {
+            if (globalThis.document?.hidden) return;
+            cleanup();
+            resolve();
+        };
+        const stop = () => {
+            cleanup();
+            reject(signal.reason || new DOMException('Vector request stopped.', 'AbortError'));
+        };
+        globalThis.document?.addEventListener?.('visibilitychange', check);
+        globalThis.addEventListener?.('pageshow', check);
+        globalThis.addEventListener?.('focus', check);
+        signal?.addEventListener?.('abort', stop, { once: true });
+        check();
+    });
+}
 
 function providerRequest(world = runtime.world) {
     if (world?.id) embeddingWorldNames.set(collectionId(world.id), String(world.name || world.id));
@@ -51,13 +79,44 @@ async function vectorRequest(route, payload, signal, onDispatch) {
     const requestController = new AbortController();
     const timeoutMs = route === 'insert' ? EMBEDDING_INSERT_TIMEOUT_MS : VECTOR_REQUEST_TIMEOUT_MS;
     let timedOut = false;
+    let hiddenSince = globalThis.document?.hidden ? Date.now() : null;
+    let resumeGraceGranted = false;
+    let deadline = Date.now() + timeoutMs;
     const forwardAbort = () => requestController.abort(signal?.reason || new DOMException('Vector request stopped.', 'AbortError'));
     if (signal?.aborted) forwardAbort();
     else signal?.addEventListener('abort', forwardAbort, { once: true });
-    const timer = globalThis.setTimeout(() => {
+    let timer = null;
+    const grantResumeGrace = () => {
+        if (hiddenSince === null || globalThis.document?.hidden) return false;
+        hiddenSince = null;
+        if (resumeGraceGranted || requestController.signal.aborted) return false;
+        const graceMs = Math.min(timeoutMs, VECTOR_RESUME_GRACE_MS);
+        if (deadline - Date.now() >= graceMs) return false;
+        resumeGraceGranted = true;
+        deadline = Date.now() + graceMs;
+        globalThis.clearTimeout(timer);
+        timer = globalThis.setTimeout(onTimeout, graceMs);
+        return true;
+    };
+    const onTimeout = () => {
+        if (hiddenSince !== null && !globalThis.document?.hidden && grantResumeGrace()) return;
         timedOut = true;
         requestController.abort(new DOMException('Vector request timed out.', 'TimeoutError'));
-    }, timeoutMs);
+    };
+    const onVisibility = () => {
+        if (globalThis.document?.hidden) {
+            if (hiddenSince === null) hiddenSince = Date.now();
+            return;
+        }
+        grantResumeGrace();
+    };
+    const onPageHide = () => {
+        if (hiddenSince === null) hiddenSince = Date.now();
+    };
+    globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
+    globalThis.addEventListener?.('pagehide', onPageHide);
+    globalThis.addEventListener?.('pageshow', onVisibility);
+    timer = globalThis.setTimeout(onTimeout, timeoutMs);
     try {
         const options = {
             method: 'POST',
@@ -86,15 +145,30 @@ async function vectorRequest(route, payload, signal, onDispatch) {
     } finally {
         globalThis.clearTimeout(timer);
         signal?.removeEventListener('abort', forwardAbort);
+        globalThis.document?.removeEventListener?.('visibilitychange', onVisibility);
+        globalThis.removeEventListener?.('pagehide', onPageHide);
+        globalThis.removeEventListener?.('pageshow', onVisibility);
     }
 }
 
 function waitForEmbeddingRestart(signal, delay = EMBEDDING_STALL_RESTART_DELAY_MS) {
     return new Promise((resolve, reject) => {
         let timer = null;
+        let wasHidden = Boolean(globalThis.document?.hidden);
+        const onVisibility = () => {
+            if (globalThis.document?.hidden) {
+                wasHidden = true;
+                return;
+            }
+            if (wasHidden) finish();
+        };
+        const onPageHide = () => { wasHidden = true; };
         const cleanup = () => {
             if (timer !== null) globalThis.clearTimeout(timer);
             signal?.removeEventListener('abort', stop);
+            globalThis.document?.removeEventListener?.('visibilitychange', onVisibility);
+            globalThis.removeEventListener?.('pagehide', onPageHide);
+            globalThis.removeEventListener?.('pageshow', onVisibility);
             activeRestartWaiters.delete(finish);
         };
         const stop = () => {
@@ -106,10 +180,32 @@ function waitForEmbeddingRestart(signal, delay = EMBEDDING_STALL_RESTART_DELAY_M
             resolve();
         };
         activeRestartWaiters.add(finish);
+        globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
+        globalThis.addEventListener?.('pagehide', onPageHide);
+        globalThis.addEventListener?.('pageshow', onVisibility);
         timer = globalThis.setTimeout(finish, delay);
         if (signal?.aborted) stop();
         else signal?.addEventListener('abort', stop, { once: true });
     });
+}
+
+async function retryEmbeddingStep(run, signal, onRestart = () => {}, { canContinue = () => true } = {}) {
+    let restart = 0;
+    while (true) {
+        if (!embeddingBuildAllowed()) return { interrupted: true };
+        if (!canContinue()) return { superseded: true };
+        try {
+            return { interrupted: false, value: await run() };
+        } catch (error) {
+            if (signal?.aborted) throw error;
+            if (!embeddingBuildAllowed()) return { interrupted: true };
+            if (!canContinue()) return { superseded: true };
+            if (!isRetryableEmbeddingError(error)) throw error;
+            const delay = embeddingRetryDelay(++restart);
+            onRestart(restart, delay);
+            await waitForEmbeddingRestart(signal, delay);
+        }
+    }
 }
 
 function embeddingBuildAllowed() {
@@ -269,6 +365,7 @@ export async function inspectEmbeddingIndex(world, { signal } = {}) {
     }
     const base = { ...provider.body, collectionId: collectionId(world.id) };
     const publishStatus = indexingControl === 'running';
+    const previousStatus = runtime.embeddingIndex;
     if (publishStatus) setIndexStatus({
         status: 'checking',
         phase: 'Checking stored vector records (no embeddings are being requested)',
@@ -280,10 +377,41 @@ export async function inspectEmbeddingIndex(world, { signal } = {}) {
     });
     const inspectionStatus = runtime.embeddingIndex;
     let saved;
-    try { saved = await vectorRequest('list', base, signal) || []; }
-    catch (error) {
-        if (runtime.embeddingIndex === inspectionStatus) setIndexStatus({ status: 'error', error: error.message, worldId: world.id });
-        throw error;
+    let resumedOnce = false;
+    while (true) {
+        let wasHidden = Boolean(globalThis.document?.hidden);
+        const noteHidden = () => { if (globalThis.document?.hidden) wasHidden = true; };
+        const notePageHide = () => { wasHidden = true; };
+        globalThis.document?.addEventListener?.('visibilitychange', noteHidden);
+        globalThis.addEventListener?.('pagehide', notePageHide);
+        try {
+            saved = await vectorRequest('list', base, signal) || [];
+            break;
+        } catch (error) {
+            wasHidden ||= Boolean(globalThis.document?.hidden);
+            if (!signal && !resumedOnce && wasHidden && isRetryableEmbeddingError(error)) {
+                resumedOnce = true;
+                await waitForVisiblePage();
+                if (activeWorldSyncs.has(world.id) || runtime.embeddingIndex !== inspectionStatus
+                    || runtime.world?.id !== world.id || indexingControl !== 'running') {
+                    throw error;
+                }
+                continue;
+            }
+            if (runtime.embeddingIndex === inspectionStatus) {
+                if (Boolean(globalThis.document?.hidden) && isRetryableEmbeddingError(error)) {
+                    if (previousStatus?.worldId === world.id && previousStatus.status !== 'checking') {
+                        setIndexStatus(previousStatus);
+                    }
+                } else {
+                    setIndexStatus({ status: 'error', error: error.message, worldId: world.id });
+                }
+            }
+            throw error;
+        } finally {
+            globalThis.document?.removeEventListener?.('visibilitychange', noteHidden);
+            globalThis.removeEventListener?.('pagehide', notePageHide);
+        }
     }
     const desiredHashes = new Set(documents.map(document => document.hash));
     const savedHashes = [...new Set((Array.isArray(saved) ? saved : []).map(Number).filter(Number.isFinite))];
@@ -327,9 +455,30 @@ export async function ensureEmbeddingIndex(world, force = false, lockHeld = fals
         const lockName = `continuity-embedding-index:${world.id}`;
         return globalThis.navigator.locks.request(lockName, () => ensureEmbeddingIndex(world, force, true, buildEpoch));
     }
-    const provider = await prepareProvider(world);
-    if (!embeddingBuildAllowed() || detachedMemoryBuildActive(world)) return interruptedResult(world, provider);
-    if (buildEpoch !== memoryBuildEpoch) return { status: 'superseded' };
+    let provider;
+    const prepareController = new AbortController();
+    activeControllers.add(prepareController);
+    try {
+        const prepared = await retryEmbeddingStep(
+            () => prepareProvider(world, prepareController.signal),
+            prepareController.signal,
+            (restart, delay) => setIndexStatus({
+                status: 'syncing',
+                phase: `Checking synced embedding model: storage unavailable; retry ${restart} in ${Math.round(delay / 1000)} seconds`,
+                worldId: world.id,
+                error: '',
+            }),
+            { canContinue: () => buildEpoch === memoryBuildEpoch && !detachedMemoryBuildActive(world) },
+        );
+        if (buildEpoch !== memoryBuildEpoch) return { status: 'superseded' };
+        if (prepared.superseded || prepared.interrupted || !embeddingBuildAllowed() || detachedMemoryBuildActive(world)) return interruptedResult(world);
+        provider = prepared.value;
+    } catch (error) {
+        if (error?.name === 'AbortError' && !embeddingBuildAllowed()) return interruptedResult(world);
+        throw error;
+    } finally {
+        activeControllers.delete(prepareController);
+    }
     const signature = indexSignature(world, provider);
     if (!force && syncedIndexes.get(world.id) === signature) return { status: 'ready', unchanged: true, provider: provider.label };
     if (!force && activeSyncs.has(signature)) return activeSyncs.get(signature);
@@ -357,8 +506,25 @@ export async function ensureEmbeddingIndex(world, force = false, lockHeld = fals
             worldId: world.id,
         });
         const base = { ...provider.body, collectionId: collectionId(world.id) };
-        const saved = await vectorRequest('list', base, controller.signal) || [];
-        if (!embeddingBuildAllowed()) return interruptedResult(world, provider);
+        const listed = await retryEmbeddingStep(
+            async () => await vectorRequest('list', base, controller.signal),
+            controller.signal,
+            (restart, delay) => setIndexStatus({
+                status: 'syncing',
+                phase: `Checking existing vector records: storage unavailable; retry ${restart} in ${Math.round(delay / 1000)} seconds`,
+                provider: provider.label,
+                total: documents.length,
+                indexed: 0,
+                added: 0,
+                removed: 0,
+                batch: 0,
+                batches: 0,
+                worldId: world.id,
+                error: '',
+            }),
+        );
+        if (listed.interrupted || !embeddingBuildAllowed()) return interruptedResult(world, provider);
+        const saved = listed.value || [];
         const desiredByHash = new Map(documents.map(document => [document.hash, document]));
         const savedHashes = [...new Set((Array.isArray(saved) ? saved : []).map(Number).filter(Number.isFinite))];
         stored = { fingerprint: provider.fingerprint, hashes: new Set(savedHashes) };
@@ -453,8 +619,26 @@ export async function ensureEmbeddingIndex(world, force = false, lockHeld = fals
                 worldId: world.id,
             });
             if (!embeddingBuildAllowed()) return interruptedResult(world, provider);
-            await vectorRequest('delete', { ...base, hashes: stale }, controller.signal);
-            if (!embeddingBuildAllowed()) return interruptedResult(world, provider);
+            const cleaned = await retryEmbeddingStep(
+                async () => await vectorRequest('delete', { ...base, hashes: stale }, controller.signal),
+                controller.signal,
+                (restart, delay) => setIndexStatus({
+                    status: 'syncing',
+                    phase: `Cleaning up replaced vector records: storage unavailable; retry ${restart} in ${Math.round(delay / 1000)} seconds`,
+                    provider: provider.label,
+                    total: documents.length,
+                    indexed: documents.length,
+                    existing: retained,
+                    missing: 0,
+                    added: missing.length,
+                    removed: 0,
+                    batch: batches,
+                    batches,
+                    worldId: world.id,
+                    error: '',
+                }),
+            );
+            if (cleaned.interrupted || !embeddingBuildAllowed()) return interruptedResult(world, provider);
             for (const hash of stale) stored.hashes.delete(hash);
         for (const key of queryCache.keys()) if (key.startsWith(`${world.id}|`)) queryCache.delete(key);
         }

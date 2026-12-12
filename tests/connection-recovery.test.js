@@ -472,3 +472,86 @@ test('manual refreshes still check the library and non-transport storage failure
     assert.deepEqual(h.calls, ['bound', 'health', 'library']);
     assert.equal(h.state.storageError, '');
 });
+
+test('resume defers embedding inspection if the user switches away while storage is refreshing', async () => {
+    let inspections = 0;
+    const world = { id: 'bound', name: 'Bound' };
+    const state = { world, generation: 1, stopSequence: 0, paused: false };
+    const scope = {
+        document: { hidden: false }, liveUiRecoveryNeeded: true, liveUiRecoveryPromise: null,
+        lastLiveUiRecoveryAt: 0, LIVE_UI_RECOVERY_INTERVAL: 30000, runtime: state,
+        getChatKey: () => 'chat', getSettings: () => ({ enabled: true, retrievalMode: 'embedding-hybrid' }),
+        repaintLiveSettings() {}, requestAnimationFrame: callback => callback(),
+        refreshWorlds: async () => { scope.document.hidden = true; return world; },
+        inspectEmbeddingIndex: async () => { inspections++; },
+        updateRuntime: patch => Object.assign(state, patch),
+        scheduleResumedMemoryMaintenance: () => {},
+    };
+    vm.createContext(scope);
+    vm.runInContext(ui.match(/function recoverLiveUiAfterResume\([^]*?^}/m)[0], scope);
+    scope.recoverLiveUiAfterResume(true);
+    await scope.liveUiRecoveryPromise;
+    assert.equal(inspections, 0);
+    assert.equal(scope.liveUiRecoveryNeeded, true);
+    assert.equal(state.embeddingIndex, undefined);
+});
+
+test('a first transient embedding check timeout on resume retries silently on the visible timer before reporting an error', async () => {
+    const world = { id: 'bound', name: 'Bound' };
+    const state = { world, generation: 1, stopSequence: 0, storageError: '', lastError: '', embeddingIndex: { worldId: 'bound', status: 'ready' } };
+    let history = [], tick;
+    const notices = [];
+    let inspections = 0;
+    const outcomes = [
+        new DOMException('Synced embedding model check timed out.', 'TimeoutError'),
+        new DOMException('Synced embedding model check timed out.', 'TimeoutError'),
+        'ok',
+    ];
+    const tracker = createHealthProblemTracker({ getChatKey: () => 'chat',
+        getHistory: () => history, saveHistory: next => { history = next; }, onProblem: message => notices.push(message) });
+    const scope = vm.createContext({
+        ...errorHelpers, runtime: state, getChatKey: () => 'chat',
+        getSettings: () => ({ enabled: true, retrievalMode: 'embedding-hybrid' }),
+        document: { hidden: false, getElementById: () => ({ addEventListener() {} }) },
+        pendingStorageRetry: null, pendingEmbeddingRetry: null, liveUiRecoveryNeeded: false, liveUiRecoveryPromise: null,
+        lastLiveUiRecoveryAt: Date.now(), LIVE_UI_RECOVERY_INTERVAL: 30000,
+        createHealthProblemTracker: () => tracker, captureHealthProblems: null,
+        isRuntimeCancellation: () => false, openHealthDetails() {}, clearCurrentHealthProblems() {},
+        repaintLiveSettings() {}, renderHealthStatus() {}, renderChronicleTokenCount() {}, requestAnimationFrame: callback => callback(),
+        updateRuntime: patch => { Object.assign(state, patch); tracker(state); },
+        setInterval: callback => { tick = callback; },
+        refreshWorlds: async () => world,
+        inspectEmbeddingIndex: async () => {
+            inspections++;
+            const next = outcomes.shift();
+            if (next instanceof Error) throw next;
+            scope.updateRuntime({ embeddingIndex: { worldId: 'bound', status: 'ready', error: '' } });
+        },
+        scheduleResumedMemoryMaintenance: () => {},
+    });
+    for (const name of ['recoverLiveUiAfterResume', 'initHealthDisplay']) {
+        vm.runInContext(ui.match(new RegExp(`function ${name}\\([^]*?^}`, 'm'))[0], scope);
+    }
+    scope.initHealthDisplay();
+    // First transient timeout is silent and schedules a visible-tab retry.
+    scope.recoverLiveUiAfterResume(true);
+    await scope.liveUiRecoveryPromise;
+    assert.equal(inspections, 1);
+    assert.equal(state.embeddingIndex.status, 'ready');
+    assert.deepEqual(history, []);
+    assert.deepEqual(notices, []);
+    assert.deepEqual({ ...scope.pendingEmbeddingRetry }, { chatKey: 'chat', epoch: 1 });
+    // Second consecutive timeout surfaces the Embeddings error.
+    tick();
+    await scope.liveUiRecoveryPromise;
+    assert.equal(inspections, 2);
+    assert.equal(state.embeddingIndex.status, 'error');
+    assert.equal(history.length, 1);
+    assert.equal(history[0].source, 'Embeddings');
+    assert.equal(scope.pendingEmbeddingRetry, null);
+    // Next resume succeeds and restores ready status.
+    scope.recoverLiveUiAfterResume(true);
+    await scope.liveUiRecoveryPromise;
+    assert.equal(inspections, 3);
+    assert.equal(state.embeddingIndex.status, 'ready');
+});
