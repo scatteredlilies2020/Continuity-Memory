@@ -849,3 +849,100 @@ test('deselecting embeddings releases provider retry backoff without retrying or
     assert.equal((await within(building)).status, 'paused');
     assert.deepEqual(calls, ['list', 'insert']);
 });
+
+test('index build retries transient failures during initial list and final stale-vector cleanup', async () => {
+    const saved = new Set([-99]);
+    let listAttempts = 0;
+    let deleteAttempts = 0;
+    const { api, runtime } = harness(async (url, options) => {
+        const route = url.split('/').pop();
+        if (route === 'list') {
+            if (++listAttempts === 1) throw new TypeError('Failed to fetch');
+            return json([...saved]);
+        }
+        if (route === 'insert') {
+            for (const item of JSON.parse(options.body).items) saved.add(item.hash);
+            return json({ ok: true });
+        }
+        if (route === 'delete') {
+            if (++deleteAttempts === 1) return new Response('', { status: 504 });
+            for (const hash of JSON.parse(options.body).hashes) saved.delete(hash);
+            return json({ ok: true });
+        }
+        assert.fail(`Unexpected ${route}`);
+    }, { setTimeout: (callback, delay) => setTimeout(callback, delay === 10000 ? 0 : delay) });
+    const result = await api.ensureEmbeddingIndex(world());
+    assert.equal(result.status, 'ready');
+    assert.equal(runtime.embeddingIndex.status, 'ready');
+    assert.equal(listAttempts, 2);
+    assert.equal(deleteAttempts, 2);
+    assert.equal(saved.has(-99), false);
+    assert.equal(saved.size, 85);
+});
+
+test('returning from another app wakes an embedding retry wait immediately instead of waiting out backoff', async () => {
+    const listeners = new Map();
+    const doc = {
+        hidden: true,
+        addEventListener: (name, cb) => {
+            if (!listeners.has(name)) listeners.set(name, new Set());
+            listeners.get(name).add(cb);
+        },
+        removeEventListener: (name, cb) => listeners.get(name)?.delete(cb),
+    };
+    const waiting = deferred();
+    const saved = new Set();
+    let inserts = 0;
+    const { api, runtime } = harness(async (url, options) => {
+        if (url.endsWith('/list')) return json([...saved]);
+        inserts++;
+        if (inserts === 1) throw new TypeError('Failed to fetch');
+        for (const item of JSON.parse(options.body).items) saved.add(item.hash);
+        return json({ ok: true });
+    }, {
+        document: doc,
+        setTimeout: (callback, delay) => {
+            if (delay === 10000) waiting.resolve();
+            return setTimeout(callback, delay);
+        },
+    });
+    const building = api.ensureEmbeddingIndex(world());
+    await within(waiting.promise);
+    doc.hidden = false;
+    for (const cb of [...(listeners.get('visibilitychange') || [])]) cb();
+    await within(building);
+    assert.equal(runtime.embeddingIndex.status, 'ready');
+    assert.equal(saved.size, 85);
+    assert.equal(listeners.get('visibilitychange')?.size || 0, 0);
+});
+
+test('inspectEmbeddingIndex retries once after returning from background instead of marking an error', async () => {
+    const listeners = new Map();
+    const doc = {
+        hidden: true,
+        addEventListener: (name, cb) => {
+            if (!listeners.has(name)) listeners.set(name, new Set());
+            listeners.get(name).add(cb);
+        },
+        removeEventListener: (name, cb) => listeners.get(name)?.delete(cb),
+    };
+    const documents = buildEmbeddingDocuments(world());
+    let lists = 0;
+    const { api, runtime } = harness(async () => {
+        lists++;
+        if (lists === 1) throw new TypeError('Failed to fetch');
+        return json(documents.map(item => item.hash));
+    }, { document: doc });
+
+    const inspecting = api.inspectEmbeddingIndex(runtime.world);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(lists, 1);
+    assert.notEqual(runtime.embeddingIndex.status, 'error');
+    doc.hidden = false;
+    for (const cb of [...(listeners.get('visibilitychange') || [])]) cb();
+    const result = await within(inspecting);
+    assert.equal(lists, 2);
+    assert.equal(result.status, 'ready');
+    assert.equal(runtime.embeddingIndex.status, 'ready');
+    assert.equal(listeners.get('visibilitychange')?.size || 0, 0);
+});

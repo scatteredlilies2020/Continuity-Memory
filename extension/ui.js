@@ -13,8 +13,8 @@ import { buildNextChronicle, generateContinuationRecap, commitMemoryCorrection, 
 import { freshResetResiduals, worldCounts } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2&auto-capacity=1';
 import { clearPortableSnapshot, embedWorldInChat, getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { buildMemoryPrompt } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&raw-tail-recall=1&events-rule=1&auto-capacity=1';
-import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&recap-budget=1&events-rule=1&auto-capacity=1';
-import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1';
+import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&recap-budget=1&events-rule=1&auto-capacity=1&embedding-resume=1';
+import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1';
 import { sanitizeChatExport } from './chat-sanitizer.js?attachment-history=1';
 import { MEMORY_VIEW_CATEGORIES, memoryViewerPage } from './memory-viewer.js?historical-recall=1&auto-capacity=1';
 import { describeMemoryEdit } from './memory-edit.js?historical-recall=1&auto-capacity=1';
@@ -39,14 +39,14 @@ import { completeDigestMessageCount, latestCompleteDigestMessageIndex, resolveDi
 import { resolveInjectionBudget } from './injection-budget.js?pending-recovery=1';
 import { bindCurrentChat, getBoundWorldId, getChatKey, getSettings, markWorldDeleted, resetConfigurationSettings, resetPromptSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { blockSyncedRecovery } from './synced-recovery-policy.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
-import { queryEmbeddingMemory, embeddingProviderDescription, holdEmbeddingIndexingForMemoryBuild, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1';
+import { queryEmbeddingMemory, embeddingProviderDescription, holdEmbeddingIndexingForMemoryBuild, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1&embedding-resume=1';
 import { embeddingModelChoices, resolveEmbeddingConnection } from './embedding-provider.js?embedding-discovery=3';
 import { fetchDirectModelIds, fetchEmbeddingModelIds } from './model-discovery.js?embedding-discovery=3';
 import { bindModelSelector, populateModelSelector, syncModelSelector } from './model-selector.js?model-selection=1';
 import { createCredentialMemory, directCredentialContext, embeddingCredentialContext } from './credential-memory.js?connection-memory=1';
 import { embedPortableMemoryInChatExport, getPortableSnapshotFromChatExport, parseChatExport, removePortableMemoryFromChatExport } from './chat-export-portability.js?attachment-history=1';
 import { forkWorldToBranch, recoverTruncatedChatPrefix } from './branch-cache.js?v=0.15.0-testing.30&historical-recall=1&tail-recovery=1&profile-owner=2&auto-capacity=1';
-import { inheritBranchEmbeddings } from './branch-embeddings.js';
+import { inheritBranchEmbeddings } from './branch-embeddings.js?embedding-resume=1';
 import { clampReviewFontSize, DEFAULT_REVIEW_FONT_SIZE, extractionReviewRecoveryAction, pinchedReviewFontSize, REVIEW_FONT_STEP, touchDistance } from './review-display.js?v=0.15.0-testing.30';
 import { retrievalSnapshotDiagnostics } from './retrieval-snapshot.js?v=0.15.0-testing.30';
 import { buildNativeChatExportRequest, readNativeChatExportResponse } from './chat-export-request.js?v=0.15.0-testing.30';
@@ -65,6 +65,7 @@ let creatingChatMemory = null;
 let loadingBoundWorld = null;
 let refreshingWorlds = null;
 let pendingStorageRetry = null;
+let pendingEmbeddingRetry = null;
 let pendingCorrection = null;
 let viewerCategory = 'digest';
 let viewerSearch = '';
@@ -580,17 +581,45 @@ function recoverLiveUiAfterResume(forceReload = false) {
             return;
         }
         if (getChatKey() !== recoveryChatKey || runtime.generation !== recoveryGeneration) return;
+        if (document.hidden) {
+            liveUiRecoveryNeeded = true;
+            return;
+        }
         if (world && getSettings().retrievalMode === 'embedding-hybrid') {
             // Restore persisted coverage without automatically embedding. A
             // user action or generation gate may resume an incomplete build.
-            try { await inspectEmbeddingIndex(world); }
-            catch (error) {
+            try {
+                await inspectEmbeddingIndex(world);
+                if (typeof pendingEmbeddingRetry !== 'undefined'
+                    && pendingEmbeddingRetry?.chatKey === recoveryChatKey
+                    && pendingEmbeddingRetry?.epoch === recoveryGeneration) {
+                    pendingEmbeddingRetry = null;
+                }
+            } catch (error) {
+                if (document.hidden) {
+                    liveUiRecoveryNeeded = true;
+                    return;
+                }
                 // An unavailable vector cache is not a failure to restore
                 // structured memory. Inspection reports it in Embeddings;
                 // keep normal memory maintenance running for this chat.
                 if (getChatKey() === recoveryChatKey && runtime.generation === recoveryGeneration
                     && runtime.world?.id === world.id) {
-                    updateRuntime({ embeddingIndex: { worldId: world.id, status: 'error', error: error.message } });
+                    const transient = (!error?.status || [408, 502, 503, 504].includes(error.status))
+                        && typeof isTransientApiError === 'function' && isTransientApiError(error);
+                    const retryingEmbedding = typeof pendingEmbeddingRetry !== 'undefined'
+                        && pendingEmbeddingRetry?.chatKey === recoveryChatKey
+                        && pendingEmbeddingRetry?.epoch === recoveryGeneration;
+                    if (transient && typeof pendingEmbeddingRetry !== 'undefined'
+                        && !retryingEmbedding && runtime.embeddingIndex?.status !== 'error') {
+                        // Match refreshWorlds: give the visible-tab timer one
+                        // fresh attempt after a transient mobile resume blip
+                        // instead of flashing an immediate error.
+                        pendingEmbeddingRetry = { chatKey: recoveryChatKey, epoch: recoveryGeneration };
+                    } else {
+                        if (retryingEmbedding) pendingEmbeddingRetry = null;
+                        updateRuntime({ embeddingIndex: { worldId: world.id, status: 'error', error: error.message } });
+                    }
                 }
             }
         }
@@ -1666,7 +1695,8 @@ function initHealthDisplay() {
         if (document.hidden) return;
         renderHealthStatus();
         renderChronicleTokenCount();
-        const silentRetry = pendingStorageRetry?.chatKey === getChatKey() && pendingStorageRetry?.epoch === runtime.generation;
+        const silentRetry = (pendingStorageRetry?.chatKey === getChatKey() && pendingStorageRetry?.epoch === runtime.generation)
+            || (typeof pendingEmbeddingRetry !== 'undefined' && pendingEmbeddingRetry?.chatKey === getChatKey() && pendingEmbeddingRetry?.epoch === runtime.generation);
         if ((runtime.storageError || silentRetry) && getSettings().enabled) recoverLiveUiAfterResume(true);
     }, 10000);
 }
