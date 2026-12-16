@@ -62,8 +62,23 @@ export async function validateChronicleProvenance(result, nodes, review) {
     if (approved.get(result) === snapshot) return result;
     const conflicts = authoritativeMetaProvenanceConflicts(candidate, boundaries, sources);
     if (!conflicts.length) return result;
-    const sentences = [...new Set(conflicts.map(conflict => conflict.sentence))];
-    const prompt = `Review these heuristic provenance flags against the actual sources. A shared word with an author note does NOT prove disclosure. Actions, emotions, decisions, timing, and neutral narration are not automatically speech or knowledge. A source persona labels the author of a note, not necessarily the character being described. A character may retain speech or knowledge established in the sources, including paraphrases. Author-level canon alone cannot establish that a character said, learned, or knew it. Preserve actor, proposition, negation, uncertainty, and knowledge boundaries.\nFor EACH flagged sentence, return exactly one assessment. violation=true only if its meaning invents character speech/knowledge from author-only context. For violation=false, explain why and cite at least one relevant exact source quotation (one-based source index); a bare approval is invalid. Do not treat the heuristic's term list as a forbidden-word list. Do not rewrite or copy sources into the candidate.\nReturn JSON in this shape: {"assessments":[{"sentence":"exact flagged sentence","violation":false,"reason":"source-grounded explanation","evidence":[{"source":1,"quote":"exact source substring"}]}]}\n\n${JSON.stringify({ candidate, flags: conflicts, boundaries, sources: sources.map((text, index) => ({ source: index + 1, text })) })}`;
+    // The same sentence can be flagged in several result fields or by several
+    // boundaries. Send one flag per sentence so the review's one-assessment-
+    // per-sentence contract cannot be broken by duplicate prompt entries.
+    const flags = [];
+    const flagsBySentence = new Map();
+    for (const conflict of conflicts) {
+        const existing = flagsBySentence.get(conflict.sentence);
+        if (existing) {
+            existing.terms = [...new Set([...existing.terms, ...conflict.terms])];
+            continue;
+        }
+        const flag = { ...conflict, terms: [...conflict.terms] };
+        flagsBySentence.set(flag.sentence, flag);
+        flags.push(flag);
+    }
+    const sentences = flags.map(flag => flag.sentence);
+    const prompt = `Review these heuristic provenance flags against the actual sources. A shared word with an author note does NOT prove disclosure. Actions, emotions, decisions, timing, and neutral narration are not automatically speech or knowledge. A source persona labels the author of a note, not necessarily the character being described. A character may retain speech or knowledge established in the sources, including paraphrases. Author-level canon alone cannot establish that a character said, learned, or knew it. Preserve actor, proposition, negation, uncertainty, and knowledge boundaries.\nFor EACH flagged sentence, return exactly one assessment. violation=true only if its meaning invents character speech/knowledge from author-only context. For violation=false, explain why and cite at least one relevant exact source quotation (one-based source index); a bare approval is invalid. Do not treat the heuristic's term list as a forbidden-word list. Do not rewrite or copy sources into the candidate.\nReturn JSON in this shape: {"assessments":[{"sentence":"exact flagged sentence","violation":false,"reason":"source-grounded explanation","evidence":[{"source":1,"quote":"exact source substring"}]}]}\n\n${JSON.stringify({ candidate, flags, boundaries, sources: sources.map((text, index) => ({ source: index + 1, text })) })}`;
     const raw = await review(prompt, PROVENANCE_REVIEW_SYSTEM, provenanceReviewSchema);
     const response = typeof raw === 'string' ? parseJsonResponse(raw) : raw;
     if (!Array.isArray(response?.assessments) || response.assessments.length !== sentences.length) {
