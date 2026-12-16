@@ -35,6 +35,21 @@ test('the reported Felt false positive is source-reviewed, not rewritten or exem
     assert.equal(JSON.stringify({ result, nodes }), before);
 });
 
+test('the same flagged sentence in several result fields is reviewed once', async () => {
+    const nodes = sources();
+    const result = { summary: sentence, emotionalArc: sentence };
+    let calls = 0;
+    const review = async prompt => {
+        calls++;
+        const data = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+        assert.deepEqual(data.flags.map(flag => flag.sentence), [sentence]);
+        assert.equal(data.flags[0].terms.filter(term => term === 'morning').length, 1);
+        return assessment(sentence, 1, nodes[0].text);
+    };
+    assert.equal(await validateChronicleProvenance(result, nodes, review), result);
+    assert.equal(calls, 1);
+});
+
 test('semantic review supports unrelated wording without a sentence exception list', async () => {
     const result = { summary: 'Mira shared breakfast in the morning.' };
     const nodes = [{ text: 'Mira ate breakfast with Kai.', provenanceBoundaries: [{ terms: ['morning'] }] }];
