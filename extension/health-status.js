@@ -1,4 +1,5 @@
 import { resolveDigestGroupSize } from './digest-policy.js';
+import { isTransientApiError } from './errors.js?network-retry=1';
 import { roleplayBacklogPolicy } from './generation-policy.js?v=0.15.0-testing.30&catchup-gate=3';
 import { CONTINUITY_VERSION } from './build-info.js?historical-recall=1&chronicle-defer=3&digest-narrative=1';
 
@@ -91,7 +92,10 @@ export function createHealthProblemTracker({ getHistory, saveHistory, getChatKey
         const next = rememberHealthProblem(history, problem);
         if (next === history) return;
         saveHistory(next);
-        if (notify) onProblem(problem.message);
+        // Timeouts, dropped connections, and gateway failures are retried or
+        // recovered from automatically. Keep them in the saved problem history
+        // for the panel, but do not raise an error toast for each one.
+        if (notify && !isTransientApiError(new Error(problem.message))) onProblem(problem.message);
     };
     return state => {
         const chatKey = getChatKey();

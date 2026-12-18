@@ -11,6 +11,7 @@ import { resolveRetrievalAssist } from '../extension/retrieval-assist.js';
 import { ensureGenerationMemory, ensureGenerationSourceSync, waitForGenerationTask } from '../extension/generation-readiness.js';
 import { fitGenerationMemory } from '../extension/generation-context-budget.js';
 import { asRoleplayBlockingError, isRoleplayBlockingError } from '../extension/generation-policy.js';
+import { isTransientApiError } from '../extension/errors.js';
 import { parseExpandedTerms } from '../extension/semantic-terms.js';
 
 const settings = { enabled: true, retrievalMode: 'embedding-hybrid', injectionRole: 'user' };
@@ -84,6 +85,7 @@ function interceptorFixture(cache = prepared, messages = chat, { liveWorld = wor
         getGenerationTiming: () => null,
         getSettings: () => ({ ...settings, retrievalMode: mode }),
         ensureGenerationMemory, ensureGenerationSourceSync, waitForGenerationTask, asRoleplayBlockingError, isRoleplayBlockingError,
+        isTransientApiError,
         fitGenerationMemory, getTokenCountAsync: async text => Math.ceil(text.length / 4),
         divergenceRepairRequested: false, mutationRepairPromise: null,
         synchronizeSourceMutation: async () => ({ repaired: true }),
@@ -364,7 +366,8 @@ test('an embedding lookup that is unavailable twice still succeeds on its third 
     assert.deepEqual(applied, []);
     assert.equal(fixture.selections[0].ranks, ranks);
     assert.equal(fixture.context.runtime.lastGenerationRetrieval.assist.fallback, false);
-    assert.match(fixture.notifications[0][1], /retrying the configured retrieval \(attempt 2 of 3\)/);
+    assert.deepEqual(fixture.notifications, [], 'Routine retry notices stay in the status panel instead of popping up.');
+    assert.equal(fixture.patches.some(patch => /attempt 2 of 3/.test(patch.roleplayGate?.message || '')), true);
     assert.equal(fixture.patches.some(patch => /attempt 3 of 3/.test(patch.roleplayGate?.message || '')), true);
 });
 

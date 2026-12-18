@@ -230,6 +230,17 @@ test('background and reply-gate error notifications deduplicate and escape API t
     assert.equal(notifyHealthProblem('Another error', { ...options, enabled: false }), false);
 });
 
+test('transient timeouts stay in problem history without an error toast', () => {
+    const h = trackerFixture();
+    h.observe({ lastError: 'Continuity server request timed out.' });
+    assert.equal(h.history().length, 1);
+    assert.match(h.history()[0].message, /server request timed out/);
+    assert.deepEqual(h.notices, [], 'Auto-retried failures must not pop up.');
+    h.observe({ lastError: 'Embedding provider rejected the API key (401)' });
+    assert.equal(h.notices.length, 1, 'Permanent failures still notify.');
+    assert.match(h.notices[0], /401/);
+});
+
 test('errors remain visible while progress exists and after server-only failures are restored', () => {
     assert.equal(continuityHealth({ lastError: 'Output limit', progress: { current: 1, total: 4 }, processing: true }, settings).level, 'error');
     assert.equal(continuityHealth({ memoryJobs: [failedJob] }, settings).level, 'error');

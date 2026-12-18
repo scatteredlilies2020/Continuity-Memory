@@ -1,7 +1,7 @@
 import { getRequestHeaders } from '/script.js';
 import { createFileStorageApi } from './file-storage.js?v=0.15.0-testing.30&stored-identity=1&auto-capacity=1';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
-import { localRequest } from './local-request.js?pending-recovery=1';
+import { localRequest } from './local-request.js?pending-recovery=1&mobile-resume=1';
 
 const BASE = '/api/plugins/continuity-memory';
 // Listing the library and opening one memory read everything stored for this

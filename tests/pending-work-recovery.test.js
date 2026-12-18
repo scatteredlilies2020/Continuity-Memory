@@ -69,6 +69,88 @@ for (const stage of ['headers', 'body']) test(`local status waits end when ${sta
     await rejected;
 });
 
+function suspendedTab(t, { hidden = false } = {}) {
+    const listeners = new Map();
+    const document = {
+        hidden,
+        addEventListener: (name, callback) => listeners.set(name, callback),
+        removeEventListener: name => listeners.delete(name),
+    };
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: document });
+    t.after(() => original ? Object.defineProperty(globalThis, 'document', original) : delete globalThis.document);
+    const state = { now: 0, timers: [] };
+    t.mock.method(Date, 'now', () => state.now);
+    t.mock.method(globalThis, 'setTimeout', (callback, ms) => {
+        state.timers.push({ callback, ms, cleared: false });
+        return state.timers.length;
+    });
+    t.mock.method(globalThis, 'clearTimeout', id => { if (state.timers[id - 1]) state.timers[id - 1].cleared = true; });
+    return {
+        document, listeners, state,
+        fire: name => listeners.get(name)?.(),
+        show: () => { document.hidden = false; listeners.get('visibilitychange')?.(); },
+        hide: (at) => { state.now = at; document.hidden = true; listeners.get('visibilitychange')?.(); },
+        latestTimer: () => state.timers.at(-1),
+    };
+}
+
+test('time spent in another app does not spend the server request timeout', async t => {
+    const tab = suspendedTab(t);
+    let finish;
+    t.mock.method(globalThis, 'fetch', () => new Promise(resolve => {
+        finish = () => resolve({ text: async () => '{"ok":true}' });
+    }));
+    const pending = localRequest('http://example.invalid/health', {}, 45000);
+    await Promise.resolve();
+    assert.equal(tab.latestTimer().ms, 45000);
+    // Ten seconds in, the user switches apps. The timer pauses while hidden.
+    tab.hide(10000);
+    assert.equal(tab.latestTimer().cleared, true);
+    // Returning a minute later restores only the visible budget that was left.
+    tab.state.now = 70000;
+    tab.show();
+    assert.equal(tab.latestTimer().ms, 35000);
+    assert.equal(tab.latestTimer().cleared, false);
+    // A response buffered while the app was suspended still lands.
+    tab.state.now = 70100;
+    finish();
+    assert.equal((await pending).text, '{"ok":true}');
+    assert.equal(tab.listeners.size, 0);
+});
+
+test('a request still dead after returning times out on its visible budget', async t => {
+    const tab = suspendedTab(t);
+    t.mock.method(globalThis, 'fetch', () => new Promise(() => {}));
+    const rejected = assert.rejects(localRequest('http://example.invalid/health', {}, 45000),
+        /Continuity server request timed out/);
+    await new Promise(setImmediate);
+    tab.hide(10000);
+    tab.state.now = 70000;
+    tab.show();
+    tab.state.now = 70000 + 35000;
+    tab.latestTimer().callback();
+    await rejected;
+    assert.equal(tab.listeners.size, 0);
+});
+
+test('a request opened in a hidden tab waits for the tab to be visible', async t => {
+    const tab = suspendedTab(t, { hidden: true });
+    let finish;
+    t.mock.method(globalThis, 'fetch', () => new Promise(resolve => {
+        finish = () => resolve({ text: async () => '{"ok":true}' });
+    }));
+    const pending = localRequest('http://example.invalid/worlds', {}, 45000);
+    await Promise.resolve();
+    assert.equal(tab.state.timers.length, 0);
+    tab.state.now = 60000;
+    tab.show();
+    assert.equal(tab.latestTimer().ms, 45000);
+    tab.state.now = 60050;
+    finish();
+    assert.equal((await pending).text, '{"ok":true}');
+});
+
 function result() {
     return { sceneCapsule: { title: 'Tea', opening: 'Mira makes tea.', beats: [], closing: 'Tea is ready.' },
         entities: [], facts: [], states: [], relationships: [], events: [], threads: [], backgrounds: [], chronicleEntry: 'Mira made tea.' };
