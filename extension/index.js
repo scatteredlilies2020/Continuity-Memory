@@ -267,10 +267,10 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
         let retrieval = null;
         let retrievalRetries = 0;
         // An embedding service behind a proxy or remote host is often slow
-        // only on its first request after the phone or tab was idle. One more
-        // attempt costs one embedding request; AI term expansion keeps its
-        // single retry.
-        const maxRetrievalRetries = settings.retrievalMode === 'embedding-hybrid' ? 2 : 1;
+        // only on its first request after the phone or tab was idle. Keep a
+        // single retry for both modes: extra attempts only multiply the wait
+        // while the proxy tunnel (for example I2P) is rebuilding.
+        const maxRetrievalRetries = 1;
         let backgroundResumes = 0;
         const maxBackgroundResumes = 3;
         let indexStalls = 0;
