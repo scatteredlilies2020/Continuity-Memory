@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { GENERATION_RETRIEVAL_TIMEOUT_MS, RETRIEVAL_RESUME_GRACE_MS, resolveRetrievalAssist } from '../extension/retrieval-assist.js';
+import { GENERATION_RETRIEVAL_TIMEOUT_MS, resolveRetrievalAssist } from '../extension/retrieval-assist.js';
 import { buildMemoryPrompt } from '../extension/retrieval.js';
 import { buildEmbeddingQuery } from '../extension/embedding-index.js';
 import { syncChronicleBase } from '../extension/chronicle.js';
@@ -211,7 +211,7 @@ test('an already cancelled lookup never starts a provider request', async () => 
     assert.equal(result.assist.reason, 'embedding-cancelled');
 });
 
-test('resuming a suspended page checks the elapsed deadline and removes listeners', async t => {
+test('a lookup held past its deadline fails on completion and attaches no visibility listeners', async t => {
     const listeners = new Map();
     const document = {
         addEventListener: (name, callback) => listeners.set(name, callback),
@@ -220,17 +220,19 @@ test('resuming a suspended page checks the elapsed deadline and removes listener
     const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
     Object.defineProperty(globalThis, 'document', { configurable: true, value: document });
     t.after(() => original ? Object.defineProperty(globalThis, 'document', original) : delete globalThis.document);
-    let now = 0, started;
+    let now = 0, started, finish;
     const ready = new Promise(resolve => { started = resolve; });
     t.mock.method(Date, 'now', () => now);
     t.mock.method(globalThis, 'setTimeout', () => 1);
     t.mock.method(globalThis, 'clearTimeout', () => {});
     const lookup = resolveRetrievalAssist({ mode: 'embedding-hybrid', phase: 'generation',
-        query: () => { started(); return new Promise(() => {}); } });
+        query: () => { started(); return new Promise(resolve => { finish = () => resolve(new Map([['fact:late', 1]])); }); } });
     await ready;
     now = 31000;
-    listeners.get('visibilitychange')();
-    assert.equal((await lookup).assist.reason, 'embedding-timeout');
+    finish();
+    const result = await lookup;
+    assert.equal(result.assist.fallback, true);
+    assert.equal(result.assist.reason, 'embedding-timeout');
     assert.equal(listeners.size, 0);
 });
 
@@ -277,26 +279,11 @@ test('the separate setup watchdog releases preparation that never dispatches', a
     assert.equal(result.assist.dispatched, false);
 });
 
-test('returning from another app grants a short grace window so buffered responses succeed', async t => {
-    assert.equal(RETRIEVAL_RESUME_GRACE_MS, 5000);
-    const listeners = new Map();
-    const doc = {
-        hidden: false,
-        addEventListener: (name, cb) => listeners.set(name, cb),
-        removeEventListener: name => listeners.delete(name),
-    };
-    const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
-    Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
-    t.after(() => original ? Object.defineProperty(globalThis, 'document', original) : delete globalThis.document);
-
+test('a buffered response delivered after the deadline is reported as a timeout', async t => {
     let now = 0, finishQuery;
-    const started = new Promise(resolve => {
-        t.mock.method(Date, 'now', () => now);
-        t.mock.method(globalThis, 'setTimeout', () => 1);
-        t.mock.method(globalThis, 'clearTimeout', () => {});
-        resolve();
-    });
-    await started;
+    t.mock.method(Date, 'now', () => now);
+    t.mock.method(globalThis, 'setTimeout', () => 1);
+    t.mock.method(globalThis, 'clearTimeout', () => {});
 
     const ranks = new Map([['fact:buffered', 1]]);
     const lookup = resolveRetrievalAssist({ mode: 'embedding-hybrid', phase: 'generation',
@@ -305,33 +292,16 @@ test('returning from another app grants a short grace window so buffered respons
             return new Promise(resolve => { finishQuery = () => resolve(ranks); });
         } });
     await Promise.resolve();
-    // User switches to another app for 60 seconds, then switches back.
-    now = 1000;
-    doc.hidden = true;
-    listeners.get('visibilitychange')();
+    // The tab spends 60 seconds in the background, then the buffered response lands.
     now = 61000;
-    doc.hidden = false;
-    listeners.get('visibilitychange')();
-    // Buffered HTTP response arrives 50 ms after waking up.
-    now = 61050;
     finishQuery();
     const result = await lookup;
-    assert.equal(result.assist.fallback, false);
-    assert.equal(result.ranks.get('fact:buffered'), 1);
-    assert.equal(listeners.size, 0);
+    assert.equal(result.assist.fallback, true);
+    assert.equal(result.assist.reason, 'embedding-timeout');
+    assert.equal(result.ranks.size, 0);
 });
 
-test('a hung pre-suspension socket still times out after resume grace and marks backgroundSuspended', async t => {
-    const listeners = new Map();
-    const doc = {
-        hidden: false,
-        addEventListener: (name, cb) => listeners.set(name, cb),
-        removeEventListener: name => listeners.delete(name),
-    };
-    const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
-    Object.defineProperty(globalThis, 'document', { configurable: true, value: doc });
-    t.after(() => original ? Object.defineProperty(globalThis, 'document', original) : delete globalThis.document);
-
+test('a hung lookup times out with hidden time counted and is not marked backgroundSuspended', async t => {
     let now = 0;
     const timers = [];
     t.mock.method(Date, 'now', () => now);
@@ -344,20 +314,11 @@ test('a hung pre-suspension socket still times out after resume grace and marks 
             return new Promise(() => {});
         } });
     await Promise.resolve();
-    now = 1000;
-    doc.hidden = true;
-    listeners.get('visibilitychange')();
     now = 61000;
-    doc.hidden = false;
-    // Simulate overdue timer firing right before visibilitychange runs.
     const overdue = timers.at(-1);
     overdue.cb();
-    const graceTimer = timers.at(-1);
-    assert.equal(graceTimer.ms, RETRIEVAL_RESUME_GRACE_MS);
-    now = 66001;
-    graceTimer.cb();
     const result = await lookup;
     assert.equal(result.assist.reason, 'embedding-timeout');
-    assert.equal(result.assist.backgroundSuspended, true);
-    assert.equal(listeners.size, 0);
+    assert.equal(result.assist.timeoutStage, 'response');
+    assert.equal('backgroundSuspended' in result.assist, false);
 });

@@ -880,16 +880,8 @@ test('index build retries transient failures during initial list and final stale
     assert.equal(saved.size, 85);
 });
 
-test('returning from another app wakes an embedding retry wait immediately instead of waiting out backoff', async () => {
-    const listeners = new Map();
-    const doc = {
-        hidden: true,
-        addEventListener: (name, cb) => {
-            if (!listeners.has(name)) listeners.set(name, new Set());
-            listeners.get(name).add(cb);
-        },
-        removeEventListener: (name, cb) => listeners.get(name)?.delete(cb),
-    };
+test('an embedding retry backs off normally while the tab is hidden', async () => {
+    const doc = { hidden: true };
     const waiting = deferred();
     const saved = new Set();
     let inserts = 0;
@@ -901,31 +893,21 @@ test('returning from another app wakes an embedding retry wait immediately inste
         return json({ ok: true });
     }, {
         document: doc,
+        // Shorten the backoff wait for the test; visibility no longer ends it early.
         setTimeout: (callback, delay) => {
             if (delay === 10000) waiting.resolve();
-            return setTimeout(callback, delay);
+            return setTimeout(callback, delay === 10000 ? 0 : delay);
         },
     });
     const building = api.ensureEmbeddingIndex(world());
     await within(waiting.promise);
-    doc.hidden = false;
-    for (const cb of [...(listeners.get('visibilitychange') || [])]) cb();
     await within(building);
     assert.equal(runtime.embeddingIndex.status, 'ready');
     assert.equal(saved.size, 85);
-    assert.equal(listeners.get('visibilitychange')?.size || 0, 0);
 });
 
-test('inspectEmbeddingIndex retries once after returning from background instead of marking an error', async () => {
-    const listeners = new Map();
-    const doc = {
-        hidden: true,
-        addEventListener: (name, cb) => {
-            if (!listeners.has(name)) listeners.set(name, new Set());
-            listeners.get(name).add(cb);
-        },
-        removeEventListener: (name, cb) => listeners.get(name)?.delete(cb),
-    };
+test('inspectEmbeddingIndex marks a hidden lookup failure as an error instead of waiting to retry', async () => {
+    const doc = { hidden: true };
     const documents = buildEmbeddingDocuments(world());
     let lists = 0;
     const { api, runtime } = harness(async () => {
@@ -934,15 +916,7 @@ test('inspectEmbeddingIndex retries once after returning from background instead
         return json(documents.map(item => item.hash));
     }, { document: doc });
 
-    const inspecting = api.inspectEmbeddingIndex(runtime.world);
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await within(assert.rejects(api.inspectEmbeddingIndex(runtime.world), /Failed to fetch/));
     assert.equal(lists, 1);
-    assert.notEqual(runtime.embeddingIndex.status, 'error');
-    doc.hidden = false;
-    for (const cb of [...(listeners.get('visibilitychange') || [])]) cb();
-    const result = await within(inspecting);
-    assert.equal(lists, 2);
-    assert.equal(result.status, 'ready');
-    assert.equal(runtime.embeddingIndex.status, 'ready');
-    assert.equal(listeners.get('visibilitychange')?.size || 0, 0);
+    assert.equal(runtime.embeddingIndex.status, 'error');
 });
