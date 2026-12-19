@@ -3,9 +3,9 @@ import { buildEmbeddingDocuments, buildEmbeddingQuery, semanticRanksFromResponse
 import { resolveIndexedEmbeddingProvider } from './embedding-provider.js?portable-vectors=1';
 import { getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { onRuntimeChange, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
-import { createVectorStorageRequester, vectorStorageError } from './vector-storage-client.js?portable-vectors=1&cache-status=1&embedding-resume=1';
+import { createVectorStorageRequester, vectorStorageError } from './vector-storage-client.js?portable-vectors=1&cache-status=1&embedding-resume=1&hidden-timeout=1';
 import { embeddingRetryDelay, isRetryableEmbeddingError } from './embedding-retry.js?v=0.15.0-testing.30';
-import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1';
+import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1';
 import { asRoleplayBlockingError } from './generation-policy.js?v=0.15.0-testing.30';
 import { embeddingCatchUpEligible, embeddingCoverageReady } from './embedding-policy.js?embedding-background=1&coverage-slack=1';
 import { embeddingCollectionId as collectionId } from './embedding-portability.js?branch-vectors=1';
@@ -29,38 +29,10 @@ const revisionRecords = new WeakMap();
 const VECTOR_REQUEST_TIMEOUT_MS = 45000;
 const EMBEDDING_INSERT_TIMEOUT_MS = 180000;
 const EMBEDDING_STALL_RESTART_DELAY_MS = 10000;
-const VECTOR_RESUME_GRACE_MS = 5000;
 let indexingControl = 'running';
 let memoryBuildHolds = 0;
 let memoryBuildEpoch = 0;
 const requestVectorStorage = createVectorStorageRequester();
-
-function waitForVisiblePage(signal) {
-    signal?.throwIfAborted();
-    if (!globalThis.document?.hidden) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-        const cleanup = () => {
-            globalThis.document?.removeEventListener?.('visibilitychange', check);
-            globalThis.removeEventListener?.('pageshow', check);
-            globalThis.removeEventListener?.('focus', check);
-            signal?.removeEventListener?.('abort', stop);
-        };
-        const check = () => {
-            if (globalThis.document?.hidden) return;
-            cleanup();
-            resolve();
-        };
-        const stop = () => {
-            cleanup();
-            reject(signal.reason || new DOMException('Vector request stopped.', 'AbortError'));
-        };
-        globalThis.document?.addEventListener?.('visibilitychange', check);
-        globalThis.addEventListener?.('pageshow', check);
-        globalThis.addEventListener?.('focus', check);
-        signal?.addEventListener?.('abort', stop, { once: true });
-        check();
-    });
-}
 
 function providerRequest(world = runtime.world) {
     if (world?.id) embeddingWorldNames.set(collectionId(world.id), String(world.name || world.id));
@@ -79,44 +51,15 @@ async function vectorRequest(route, payload, signal, onDispatch) {
     const requestController = new AbortController();
     const timeoutMs = route === 'insert' ? EMBEDDING_INSERT_TIMEOUT_MS : VECTOR_REQUEST_TIMEOUT_MS;
     let timedOut = false;
-    let hiddenSince = globalThis.document?.hidden ? Date.now() : null;
-    let resumeGraceGranted = false;
-    let deadline = Date.now() + timeoutMs;
     const forwardAbort = () => requestController.abort(signal?.reason || new DOMException('Vector request stopped.', 'AbortError'));
     if (signal?.aborted) forwardAbort();
     else signal?.addEventListener('abort', forwardAbort, { once: true });
-    let timer = null;
-    const grantResumeGrace = () => {
-        if (hiddenSince === null || globalThis.document?.hidden) return false;
-        hiddenSince = null;
-        if (resumeGraceGranted || requestController.signal.aborted) return false;
-        const graceMs = Math.min(timeoutMs, VECTOR_RESUME_GRACE_MS);
-        if (deadline - Date.now() >= graceMs) return false;
-        resumeGraceGranted = true;
-        deadline = Date.now() + graceMs;
-        globalThis.clearTimeout(timer);
-        timer = globalThis.setTimeout(onTimeout, graceMs);
-        return true;
-    };
-    const onTimeout = () => {
-        if (hiddenSince !== null && !globalThis.document?.hidden && grantResumeGrace()) return;
+    // Hidden time counts against the timeout: a browser-suspended request
+    // times out on return instead of pausing the lookup indefinitely.
+    const timer = globalThis.setTimeout(() => {
         timedOut = true;
         requestController.abort(new DOMException('Vector request timed out.', 'TimeoutError'));
-    };
-    const onVisibility = () => {
-        if (globalThis.document?.hidden) {
-            if (hiddenSince === null) hiddenSince = Date.now();
-            return;
-        }
-        grantResumeGrace();
-    };
-    const onPageHide = () => {
-        if (hiddenSince === null) hiddenSince = Date.now();
-    };
-    globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
-    globalThis.addEventListener?.('pagehide', onPageHide);
-    globalThis.addEventListener?.('pageshow', onVisibility);
-    timer = globalThis.setTimeout(onTimeout, timeoutMs);
+    }, timeoutMs);
     try {
         const options = {
             method: 'POST',
@@ -145,30 +88,15 @@ async function vectorRequest(route, payload, signal, onDispatch) {
     } finally {
         globalThis.clearTimeout(timer);
         signal?.removeEventListener('abort', forwardAbort);
-        globalThis.document?.removeEventListener?.('visibilitychange', onVisibility);
-        globalThis.removeEventListener?.('pagehide', onPageHide);
-        globalThis.removeEventListener?.('pageshow', onVisibility);
     }
 }
 
 function waitForEmbeddingRestart(signal, delay = EMBEDDING_STALL_RESTART_DELAY_MS) {
     return new Promise((resolve, reject) => {
         let timer = null;
-        let wasHidden = Boolean(globalThis.document?.hidden);
-        const onVisibility = () => {
-            if (globalThis.document?.hidden) {
-                wasHidden = true;
-                return;
-            }
-            if (wasHidden) finish();
-        };
-        const onPageHide = () => { wasHidden = true; };
         const cleanup = () => {
             if (timer !== null) globalThis.clearTimeout(timer);
             signal?.removeEventListener('abort', stop);
-            globalThis.document?.removeEventListener?.('visibilitychange', onVisibility);
-            globalThis.removeEventListener?.('pagehide', onPageHide);
-            globalThis.removeEventListener?.('pageshow', onVisibility);
             activeRestartWaiters.delete(finish);
         };
         const stop = () => {
@@ -180,9 +108,6 @@ function waitForEmbeddingRestart(signal, delay = EMBEDDING_STALL_RESTART_DELAY_M
             resolve();
         };
         activeRestartWaiters.add(finish);
-        globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
-        globalThis.addEventListener?.('pagehide', onPageHide);
-        globalThis.addEventListener?.('pageshow', onVisibility);
         timer = globalThis.setTimeout(finish, delay);
         if (signal?.aborted) stop();
         else signal?.addEventListener('abort', stop, { once: true });
@@ -365,7 +290,6 @@ export async function inspectEmbeddingIndex(world, { signal } = {}) {
     }
     const base = { ...provider.body, collectionId: collectionId(world.id) };
     const publishStatus = indexingControl === 'running';
-    const previousStatus = runtime.embeddingIndex;
     if (publishStatus) setIndexStatus({
         status: 'checking',
         phase: 'Checking stored vector records (no embeddings are being requested)',
@@ -377,41 +301,15 @@ export async function inspectEmbeddingIndex(world, { signal } = {}) {
     });
     const inspectionStatus = runtime.embeddingIndex;
     let saved;
-    let resumedOnce = false;
-    while (true) {
-        let wasHidden = Boolean(globalThis.document?.hidden);
-        const noteHidden = () => { if (globalThis.document?.hidden) wasHidden = true; };
-        const notePageHide = () => { wasHidden = true; };
-        globalThis.document?.addEventListener?.('visibilitychange', noteHidden);
-        globalThis.addEventListener?.('pagehide', notePageHide);
-        try {
-            saved = await vectorRequest('list', base, signal) || [];
-            break;
-        } catch (error) {
-            wasHidden ||= Boolean(globalThis.document?.hidden);
-            if (!signal && !resumedOnce && wasHidden && isRetryableEmbeddingError(error)) {
-                resumedOnce = true;
-                await waitForVisiblePage();
-                if (activeWorldSyncs.has(world.id) || runtime.embeddingIndex !== inspectionStatus
-                    || runtime.world?.id !== world.id || indexingControl !== 'running') {
-                    throw error;
-                }
-                continue;
-            }
-            if (runtime.embeddingIndex === inspectionStatus) {
-                if (Boolean(globalThis.document?.hidden) && isRetryableEmbeddingError(error)) {
-                    if (previousStatus?.worldId === world.id && previousStatus.status !== 'checking') {
-                        setIndexStatus(previousStatus);
-                    }
-                } else {
-                    setIndexStatus({ status: 'error', error: error.message, worldId: world.id });
-                }
-            }
-            throw error;
-        } finally {
-            globalThis.document?.removeEventListener?.('visibilitychange', noteHidden);
-            globalThis.removeEventListener?.('pagehide', notePageHide);
+    try {
+        saved = await vectorRequest('list', base, signal) || [];
+    } catch (error) {
+        // Hidden time counts against the request timeout, so a lookup
+        // suspended in the background fails on return rather than stalling.
+        if (runtime.embeddingIndex === inspectionStatus) {
+            setIndexStatus({ status: 'error', error: error.message, worldId: world.id });
         }
+        throw error;
     }
     const desiredHashes = new Set(documents.map(document => document.hash));
     const savedHashes = [...new Set((Array.isArray(saved) ? saved : []).map(Number).filter(Number.isFinite))];

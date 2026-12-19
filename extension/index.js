@@ -17,7 +17,7 @@ import { injectionScope, latestAvailableWorld, prepareInjectionSnapshot, readyIn
 import { getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { resolveDeletedChatBinding, resolveRenamedChatBinding } from './chat-ownership.js?v=0.15.0-testing.30';
 import { collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
-import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1&embedding-resume=1&mobile-resume=1';
+import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1&embedding-resume=1&mobile-resume=1&hidden-timeout=1';
 import { previewRetrieval } from './retrieval-preview.js?pending-recovery=1';
 import { isTransientApiError } from './errors.js?network-retry=1';
 import { asRoleplayBlockingError, isRoleplayBlockingError, roleplaySourceMessages, shouldGateRoleplayGeneration, sourceMutationPolicy } from './generation-policy.js?v=0.15.0-testing.30&output-recovery=1';
@@ -31,7 +31,7 @@ import { createBackgroundScheduler } from './background-scheduler.js';
 import { activeChronicleNodes, chronicleSize, nextChroniclePromotion } from './chronicle.js?auto-capacity=1';
 import { buildPlanningEvidence, createContinuityContextBridge } from './context-bridge.js?v=0.15.0-testing.30';
 
-import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1';
+import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1';
 import { expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&recap-budget=1&events-rule=1&auto-capacity=1&embedding-resume=1&mobile-resume=1';
 import { getGenerationTiming, timeGenerationStep } from './generation-timing.js';
 import { notifyHealthProblem } from './health-status.js?storage-recovery=2&clear-problems=2&historical-recall=1&catchup-gate=3&chronicle-defer=3&digest-narrative=1&request-idle=1&quiet-toasts=1';
@@ -271,8 +271,6 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
         // single retry for both modes: extra attempts only multiply the wait
         // while the proxy tunnel (for example I2P) is rebuilding.
         const maxRetrievalRetries = 1;
-        let backgroundResumes = 0;
-        const maxBackgroundResumes = 3;
         let indexStalls = 0;
         while (world) {
             const retrievalRevision = world.revision;
@@ -305,56 +303,16 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
                 const label = settings.retrievalMode === 'ai-expanded' ? 'AI retrieval' : 'Embedding retrieval';
                 updateRuntime({ retrievalAssist: { ...retrieval.assist, mode: settings.retrievalMode, fallback: false, failed: true },
                     lastGenerationRetrieval: null });
-                const hiddenNow = Boolean(globalThis.document?.hidden);
-                if (retrieval.assist.retryable) {
-                    if (!hiddenNow && retrieval.assist.backgroundSuspended && backgroundResumes < maxBackgroundResumes) {
-                        // The attempt was interrupted while this tab was in the
-                        // background (for example, a dead pre-suspension socket).
-                        // Retry promptly now that the tab is active without
-                        // spending the foreground retry budget.
-                        backgroundResumes++;
-                        showCatchUp(`${label} was interrupted while this tab was in the background; retrying now.`);
-                        await waitForGenerationTask(() => new Promise(resolve => globalThis.setTimeout(resolve, 250)), controller.signal);
-                        world = currentWorld();
-                        continue;
-                    }
-                    if (retrievalRetries < maxRetrievalRetries) {
-                        retrievalRetries++;
-                        showCatchUp(`${label} was delayed or temporarily unavailable; retrying the configured retrieval (attempt ${retrievalRetries + 1} of ${maxRetrievalRetries + 1}).`);
-                        await waitForGenerationTask(() => new Promise(resolve => globalThis.setTimeout(resolve, 1000)), controller.signal);
-                        world = currentWorld();
-                        continue;
-                    }
-                    if (hiddenNow && backgroundResumes < maxBackgroundResumes) {
-                        // Retries ran out while this tab was hidden or suspended.
-                        // Wait until the user returns (or RP Stop cancels) and
-                        // run a fresh active attempt instead of cancelling the
-                        // reply in the background.
-                        backgroundResumes++;
-                        retrievalRetries = 0;
-                        showCatchUp(`${label} paused while this tab is in the background; it will resume automatically when you return.`);
-                        await waitForGenerationTask(() => new Promise(resolve => {
-                            if (!globalThis.document?.hidden) { resolve(); return; }
-                            const finish = () => {
-                                if (globalThis.document?.hidden) return;
-                                cleanup();
-                                resolve();
-                            };
-                            const cleanup = () => {
-                                globalThis.document?.removeEventListener?.('visibilitychange', finish);
-                                globalThis.removeEventListener?.('pageshow', finish);
-                                globalThis.removeEventListener?.('focus', finish);
-                                controller.signal.removeEventListener('abort', cleanup);
-                            };
-                            globalThis.document?.addEventListener?.('visibilitychange', finish);
-                            globalThis.addEventListener?.('pageshow', finish);
-                            globalThis.addEventListener?.('focus', finish);
-                            controller.signal.addEventListener('abort', cleanup, { once: true });
-                            finish();
-                        }), controller.signal);
-                        world = currentWorld();
-                        continue;
-                    }
+                // Hidden time counts against the retrieval budget. Do not wait
+                // for the tab to return: retry immediately (in the background
+                // the attempt is likely already overdue), then cancel so the
+                // reply fails fast instead of stalling until the user looks.
+                if (retrieval.assist.retryable && retrievalRetries < maxRetrievalRetries) {
+                    retrievalRetries++;
+                    showCatchUp(`${label} was delayed or temporarily unavailable; retrying the configured retrieval (attempt ${retrievalRetries + 1} of ${maxRetrievalRetries + 1}).`);
+                    await waitForGenerationTask(() => new Promise(resolve => globalThis.setTimeout(resolve, 1000)), controller.signal);
+                    world = currentWorld();
+                    continue;
                 }
                 throw asRoleplayBlockingError(new Error(`${label} could not complete: ${retrieval.assist.error || retrieval.assist.reason}. Local fallback was not used.`));
             }
