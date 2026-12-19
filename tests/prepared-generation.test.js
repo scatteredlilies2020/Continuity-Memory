@@ -304,9 +304,10 @@ test('local mode selects current memory without any remote retrieval', async () 
     assert.equal(fixture.applied[0], 'Current 3: Remember the red key.');
 });
 
-// Embedding retrieval allows one extra attempt for a remote or proxied
-// embedding service that is slow to answer its first request.
-for (const [mode, attempts] of [['embedding-hybrid', 3], ['ai-expanded', 2]]) {
+// Both retrieval modes allow a single retry for a remote or proxied
+// embedding service that is slow to answer its first request. More attempts
+// only multiply the wait while the proxy tunnel is unavailable.
+for (const [mode, attempts] of [['embedding-hybrid', 2], ['ai-expanded', 2]]) {
     test(`${mode} retries a hung lookup and cancels instead of using local fallback`, async () => {
         let signal;
         const fixture = interceptorFixture(null, chat, { mode, timeoutMs: 10,
@@ -353,22 +354,21 @@ test('a temporary provider failure is retried using embeddings rather than local
     assert.equal(fixture.context.runtime.lastGenerationRetrieval.assist.fallback, false);
 });
 
-test('an embedding lookup that is unavailable twice still succeeds on its third attempt', async () => {
+test('an embedding lookup that is unavailable once still succeeds on its second attempt', async () => {
     let attempts = 0;
-    const ranks = new Map([['fact:third-try', 1]]);
+    const ranks = new Map([['fact:second-try', 1]]);
     const fixture = interceptorFixture(null, chat, { lookup: async () => {
-        if (++attempts < 3) throw new Error('504 Gateway Timeout');
+        if (++attempts < 2) throw new Error('504 Gateway Timeout');
         return ranks;
     } });
     const applied = [];
     await fixture.run([...chat], 60000, value => applied.push(value), 'normal');
-    assert.equal(attempts, 3);
+    assert.equal(attempts, 2);
     assert.deepEqual(applied, []);
     assert.equal(fixture.selections[0].ranks, ranks);
     assert.equal(fixture.context.runtime.lastGenerationRetrieval.assist.fallback, false);
     assert.deepEqual(fixture.notifications, [], 'Routine retry notices stay in the status panel instead of popping up.');
-    assert.equal(fixture.patches.some(patch => /attempt 2 of 3/.test(patch.roleplayGate?.message || '')), true);
-    assert.equal(fixture.patches.some(patch => /attempt 3 of 3/.test(patch.roleplayGate?.message || '')), true);
+    assert.equal(fixture.patches.some(patch => /attempt 2 of 2/.test(patch.roleplayGate?.message || '')), true);
 });
 
 test('a permanent provider failure cancels without retrying or injecting local recall', async () => {
@@ -665,13 +665,13 @@ test('embedding retrieval pauses instead of cancelling when retries run out whil
     const run = fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
     await new Promise(resolve => setTimeout(resolve, 40));
     assert.deepEqual(aborted, [], 'reply must not cancel while waiting for the user to return');
-    assert.equal(attempts, 3, 'background attempts run first, then pause for visibility');
+    assert.equal(attempts, 2, 'background attempts run first, then pause for visibility');
     assert.match(fixture.context.runtime.roleplayGate?.message || '', /paused while this tab is in the background/);
     doc.hidden = false;
     for (const cb of [...(listeners.get('visibilitychange') || [])]) cb();
     await run;
     assert.deepEqual(aborted, []);
-    assert.equal(attempts, 4);
+    assert.equal(attempts, 3);
     assert.equal(fixture.selections[0].ranks, ranks);
     assert.equal(listeners.get('visibilitychange')?.size || 0, 0);
 });
@@ -714,7 +714,7 @@ test('a lookup interrupted by background suspension retries promptly without spe
                 assist: { mode: 'local', requestedMode: 'embedding-hybrid', fallback: true, reason: 'embedding-timeout', retryable: true, backgroundSuspended: true, error: 'Embedding lookup timed out' },
             };
         }
-        if (attempts <= 3) {
+        if (attempts <= 2) {
             return {
                 ranks: new Map(), terms: [],
                 assist: { mode: 'local', requestedMode: 'embedding-hybrid', fallback: true, reason: 'embedding-unavailable', retryable: true, error: '503 temporarily unavailable' },
@@ -728,6 +728,6 @@ test('a lookup interrupted by background suspension retries promptly without spe
     const aborted = [];
     await fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
     assert.deepEqual(aborted, []);
-    assert.equal(attempts, 4, 'background interruption gets its own resume retry without shrinking the 3 foreground attempts');
+    assert.equal(attempts, 3, 'background interruption gets its own resume retry without shrinking the single foreground retry');
     assert.equal(fixture.selections[0].ranks, ranks);
 });
