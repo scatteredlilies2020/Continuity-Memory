@@ -8,7 +8,7 @@ import { applyExtractionRequestSettings, getProcessingCoverage, getTailRollbackS
 import { buildMemoryPrompt, prepareRetrievalCorpus } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&raw-tail-recall=1&events-rule=1&auto-capacity=1';
 import { invalidateRuntimeWork, invalidateStoryWork, isRuntimeCancellation, onRuntimeChange, onRuntimeStop, resumeRuntime, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { getBoundWorldId, getChatKey, getSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
-import { ensureCurrentChatMemory, initUI, refreshModelProfiles, renderChronicleTokenCount, renderRuntime, refreshWorlds, restorePendingExtractionReview } from './ui.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=3&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=2&settings-status=1&clear-problems=2&historical-recall=1&embedding-discovery=3&model-selection=1&connection-memory=1&continuity-recheck=1&storage-conversion=1&tail-recovery=1&device-alias=1&portable-vectors=1&cache-status=1&branch-vectors=1&chronicle-defer=3&chronicle-token-meter=1&digest-narrative=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&request-idle=1&pinned-builds=7&embedding-background=1&stored-identity=1&continuation-recap=1&raw-tail=1&verbatim=1&recap-budget=1&verbatim-count=1&attachment-history=1&storage-cleanup=1&raw-tail-recall=1&events-rule=1&auto-capacity=1&embedding-resume=1';
+import { ensureCurrentChatMemory, initUI, refreshModelProfiles, renderChronicleTokenCount, renderRuntime, refreshWorlds, restorePendingExtractionReview } from './ui.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=3&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=2&settings-status=1&clear-problems=2&historical-recall=1&embedding-discovery=3&model-selection=1&connection-memory=1&continuity-recheck=1&storage-conversion=1&tail-recovery=1&device-alias=1&portable-vectors=1&cache-status=1&branch-vectors=1&chronicle-defer=3&chronicle-token-meter=1&digest-narrative=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&request-idle=1&pinned-builds=7&embedding-background=1&stored-identity=1&continuation-recap=1&raw-tail=1&verbatim=1&recap-budget=1&verbatim-count=1&attachment-history=1&storage-cleanup=1&raw-tail-recall=1&events-rule=1&auto-capacity=1&embedding-resume=1&lookup-restart=1';
 import { resolveInjectionPlacement } from './injection-placement.js';
 import { clearPromptManagerInjection, configurePromptManagerInjection } from './prompt-manager-injection.js';
 import { blankSavedPromptMemory, isUnsavedPromptExport } from './preset-leak-guard.js';
@@ -17,7 +17,7 @@ import { injectionScope, latestAvailableWorld, prepareInjectionSnapshot, readyIn
 import { getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { resolveDeletedChatBinding, resolveRenamedChatBinding } from './chat-ownership.js?v=0.15.0-testing.30';
 import { collectFingerprintMessages, collectMemoryEligibleMessages, findInvalidExtractionRanges } from './message-digest.js?v=0.15.0-testing.30';
-import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1&embedding-resume=1&mobile-resume=1&hidden-timeout=1';
+import { ensureGenerationEmbeddingIndex, getCachedEmbeddingMemory, isEmbeddingIndexHeldForMemoryBuild, queryEmbeddingMemory, purgeEmbeddingIndex, scheduleEmbeddingIndexSync } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1&embedding-resume=1&mobile-resume=1&hidden-timeout=1&lookup-restart=1';
 import { previewRetrieval } from './retrieval-preview.js?pending-recovery=1';
 import { isTransientApiError } from './errors.js?network-retry=1';
 import { asRoleplayBlockingError, isRoleplayBlockingError, roleplaySourceMessages, shouldGateRoleplayGeneration, sourceMutationPolicy } from './generation-policy.js?v=0.15.0-testing.30&output-recovery=1';
@@ -31,7 +31,7 @@ import { createBackgroundScheduler } from './background-scheduler.js';
 import { activeChronicleNodes, chronicleSize, nextChroniclePromotion } from './chronicle.js?auto-capacity=1';
 import { buildPlanningEvidence, createContinuityContextBridge } from './context-bridge.js?v=0.15.0-testing.30';
 
-import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1';
+import { GENERATION_RETRIEVAL_RESTART_LIMIT_MS, GENERATION_RETRIEVAL_TIMEOUT_MS, resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1&lookup-restart=1';
 import { expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&recap-budget=1&events-rule=1&auto-capacity=1&embedding-resume=1&mobile-resume=1';
 import { getGenerationTiming, timeGenerationStep } from './generation-timing.js';
 import { notifyHealthProblem } from './health-status.js?storage-recovery=2&clear-problems=2&historical-recall=1&catchup-gate=3&chronicle-defer=3&digest-narrative=1&request-idle=1&quiet-toasts=1';
@@ -265,18 +265,26 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
             }
         }
         let retrieval = null;
-        let retrievalRetries = 0;
-        // An embedding service behind a proxy or remote host is often slow
-        // only on its first request after the phone or tab was idle. Keep a
-        // single retry for both modes: extra attempts only multiply the wait
-        // while the proxy tunnel (for example I2P) is rebuilding.
-        const maxRetrievalRetries = 1;
+        let retrievalRestarts = 0;
+        let lastRetrievalFailure = null;
+        const retrievalStartedAt = Date.now();
+        // A lookup that times out or is interrupted by a transient error is
+        // started again until it succeeds, the user stops generating, a
+        // permanent error occurs, or this hard restart window expires.
         let indexStalls = 0;
         while (world) {
+            const retrievalElapsedMs = Date.now() - retrievalStartedAt;
+            if (retrievalRestarts > 0 && retrievalElapsedMs >= GENERATION_RETRIEVAL_RESTART_LIMIT_MS) {
+                const label = lastRetrievalFailure?.label || (settings.retrievalMode === 'ai-expanded' ? 'AI retrieval' : 'Embedding retrieval');
+                throw asRoleplayBlockingError(new Error(`${label} could not complete after 10 minutes of automatic restarts: ${lastRetrievalFailure?.detail || 'timed out'}. Local fallback was not used.`));
+            }
+            const retrievalTimeoutMs = Math.max(1, Math.min(GENERATION_RETRIEVAL_TIMEOUT_MS,
+                GENERATION_RETRIEVAL_RESTART_LIMIT_MS - retrievalElapsedMs));
             const retrievalRevision = world.revision;
             retrieval = await timeGenerationStep(`CM: ${settings.retrievalMode} lookup`, () => resolveRetrievalAssist({
                 mode: settings.retrievalMode, phase: 'generation', world, messages: recent,
                 query: queryEmbeddingMemory, expand: expandRetrievalTerms, signal: controller.signal,
+                timeoutMs: retrievalTimeoutMs,
             }), timing);
             controller.signal.throwIfAborted();
             if (retrieval.assist.code === 'CONTINUITY_EMBEDDING_INDEX_NOT_READY') {
@@ -301,20 +309,22 @@ globalThis.continuityMemoryGenerateInterceptor = async (coreChat, contextSize, a
             }
             if (retrieval.assist.fallback) {
                 const label = settings.retrievalMode === 'ai-expanded' ? 'AI retrieval' : 'Embedding retrieval';
+                const detail = retrieval.assist.error || retrieval.assist.reason;
                 updateRuntime({ retrievalAssist: { ...retrieval.assist, mode: settings.retrievalMode, fallback: false, failed: true },
                     lastGenerationRetrieval: null });
-                // Hidden time counts against the retrieval budget. Do not wait
-                // for the tab to return: retry immediately (in the background
-                // the attempt is likely already overdue), then cancel so the
-                // reply fails fast instead of stalling until the user looks.
-                if (retrieval.assist.retryable && retrievalRetries < maxRetrievalRetries) {
-                    retrievalRetries++;
-                    showCatchUp(`${label} was delayed or temporarily unavailable; retrying the configured retrieval (attempt ${retrievalRetries + 1} of ${maxRetrievalRetries + 1}).`);
-                    await waitForGenerationTask(() => new Promise(resolve => globalThis.setTimeout(resolve, 1000)), controller.signal);
-                    world = currentWorld();
-                    continue;
+                if (retrieval.assist.retryable) {
+                    lastRetrievalFailure = { label, detail };
+                    if (Date.now() - retrievalStartedAt < GENERATION_RETRIEVAL_RESTART_LIMIT_MS) {
+                        retrievalRestarts++;
+                        const timedOut = /timeout$/u.test(retrieval.assist.reason || '') || Boolean(retrieval.assist.timeoutStage);
+                        showCatchUp(`${label} ${timedOut ? 'timed out' : 'was delayed or temporarily unavailable'}; restarting (attempt ${retrievalRestarts + 1}, up to 10 minutes).`);
+                        await waitForGenerationTask(() => new Promise(resolve => globalThis.setTimeout(resolve, 1000)), controller.signal);
+                        world = currentWorld();
+                        continue;
+                    }
+                    throw asRoleplayBlockingError(new Error(`${label} could not complete after 10 minutes of automatic restarts: ${detail}. Local fallback was not used.`));
                 }
-                throw asRoleplayBlockingError(new Error(`${label} could not complete: ${retrieval.assist.error || retrieval.assist.reason}. Local fallback was not used.`));
+                throw asRoleplayBlockingError(new Error(`${label} could not complete: ${detail}. Local fallback was not used.`));
             }
             // Re-query a newly completed memory revision rather than applying
             // semantic ranks from an older index to the latest stored facts.

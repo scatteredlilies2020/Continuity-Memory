@@ -7,7 +7,7 @@ import { collectMemoryEligibleMessages } from '../extension/message-digest.js';
 import { roleplaySourceMessages } from '../extension/generation-policy.js';
 import { createRetrievalSnapshot } from '../extension/retrieval-snapshot.js';
 import { resolveInjectionBudget } from '../extension/injection-budget.js';
-import { resolveRetrievalAssist } from '../extension/retrieval-assist.js';
+import { GENERATION_RETRIEVAL_RESTART_LIMIT_MS, GENERATION_RETRIEVAL_TIMEOUT_MS, resolveRetrievalAssist } from '../extension/retrieval-assist.js';
 import { ensureGenerationMemory, ensureGenerationSourceSync, waitForGenerationTask } from '../extension/generation-readiness.js';
 import { fitGenerationMemory } from '../extension/generation-context-budget.js';
 import { asRoleplayBlockingError, isRoleplayBlockingError } from '../extension/generation-policy.js';
@@ -72,7 +72,7 @@ const interceptorSource = indexSource.slice(indexSource.indexOf('globalThis.cont
     indexSource.indexOf('async function prepareRoleplayGeneration'));
 
 function interceptorFixture(cache = prepared, messages = chat, { liveWorld = world, portableWorld = null, cachedRanks = null,
-    mode = settings.retrievalMode, lookup = null, expandedTerms = [], timeoutMs = 50 } = {}) {
+    mode = settings.retrievalMode, lookup = null, expandedTerms = [], timeoutMs = 50, now = null } = {}) {
     const applied = [], reduced = [], calls = [], patches = [], selections = [], lookups = [], notifications = [];
     const listeners = new Set();
     const never = () => { calls.push('optional preparation'); return new Promise(() => {}); };
@@ -83,6 +83,8 @@ function interceptorFixture(cache = prepared, messages = chat, { liveWorld = wor
         injectionRefreshIsCurrent: revision => revision === 1,
         AbortController, DOMException,
         getGenerationTiming: () => null,
+        GENERATION_RETRIEVAL_RESTART_LIMIT_MS, GENERATION_RETRIEVAL_TIMEOUT_MS,
+        ...(now ? { Date: { now } } : {}),
         getSettings: () => ({ ...settings, retrievalMode: mode }),
         ensureGenerationMemory, ensureGenerationSourceSync, waitForGenerationTask, asRoleplayBlockingError, isRoleplayBlockingError,
         isTransientApiError,
@@ -287,14 +289,14 @@ test('AI output-format recovery does not bypass embedding or authentication fail
 test('invalid AI output arriving after the deadline remains a timeout rather than a local fallback', async t => {
     let now = 0;
     t.mock.method(Date, 'now', () => now);
-    const fixture = interceptorFixture(null, chat, { mode: 'ai-expanded', timeoutMs: 50,
-        lookup: async () => { now += 100; return parseExpandedTerms('invalid'); } });
+    const fixture = interceptorFixture(null, chat, { mode: 'ai-expanded', timeoutMs: 50, now: () => now,
+        lookup: async () => { now += GENERATION_RETRIEVAL_RESTART_LIMIT_MS; return parseExpandedTerms('invalid'); } });
     const aborted = [];
     await fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
     assert.deepEqual(aborted, [true]);
     assert.deepEqual(fixture.applied, []);
     assert.equal(fixture.context.runtime.retrievalAssist.reason, 'ai-timeout');
-    assert.equal(fixture.lookups.length, 2);
+    assert.equal(fixture.lookups.length, 1);
 });
 
 test('local mode selects current memory without any remote retrieval', async () => {
@@ -304,26 +306,56 @@ test('local mode selects current memory without any remote retrieval', async () 
     assert.equal(fixture.applied[0], 'Current 3: Remember the red key.');
 });
 
-// Both retrieval modes allow a single retry for a remote or proxied
-// embedding service that is slow to answer its first request. More attempts
-// only multiply the wait while the proxy tunnel is unavailable.
-for (const [mode, attempts] of [['embedding-hybrid', 2], ['ai-expanded', 2]]) {
-    test(`${mode} retries a hung lookup and cancels instead of using local fallback`, async () => {
-        let signal;
+// A remote or proxied embedding service can be slow only on its first request
+// after the phone or tab was idle. A timed-out lookup restarts until it
+// succeeds instead of cancelling the reply or using local fallback.
+for (const [mode, success, verify] of [
+    ['embedding-hybrid', new Map([['fact:restarted', 1]]), (fixture, value) => assert.equal(fixture.selections[0].ranks, value)],
+    ['ai-expanded', ['restarted term'], (fixture, value) => assert.deepEqual(fixture.selections[0].terms, value)],
+]) {
+    test(`${mode} restarts a timed-out lookup until a later attempt succeeds`, async () => {
+        let attempts = 0;
+        const signals = [];
         const fixture = interceptorFixture(null, chat, { mode, timeoutMs: 10,
-            lookup: (...args) => { signal = args.at(-1).signal; return new Promise(() => {}); } });
+            lookup: (...args) => {
+                attempts++;
+                signals.push(args.at(-1).signal);
+                if (attempts < 3) return new Promise(() => {});
+                return success;
+            } });
         const aborted = [];
         await withoutWaiting(fixture.run([...chat], 60000, value => aborted.push(value), 'normal'));
-        assert.equal(signal.aborted, true);
-        assert.deepEqual(fixture.applied, []);
-        assert.deepEqual(aborted, [true]);
-        assert.equal(fixture.lookups.length, attempts);
-        assert.equal(fixture.context.runtime.lastGenerationRetrieval, null);
+        assert.deepEqual(aborted, []);
+        assert.equal(fixture.lookups.length, 3);
+        assert.equal(signals[0].aborted, true, 'each timed-out attempt is cancelled before restarting');
+        assert.equal(signals[1].aborted, true);
+        assert.equal(signals[2].aborted, false);
+        verify(fixture, success);
+        assert.ok(fixture.context.runtime.lastGenerationRetrieval, 'the recovered lookup is applied for this reply');
         assert.equal(fixture.context.runtime.retrievalAssist.fallback, false);
-        assert.equal(fixture.context.runtime.retrievalAssist.failed, true);
+        assert.equal(fixture.patches.some(patch => /restarting \(attempt 3, up to 10 minutes\)/.test(patch.roleplayGate?.message || '')), true);
         assert.deepEqual(fixture.calls, []);
     });
 }
+
+test('a lookup that keeps failing cancels after the 10-minute restart limit', async () => {
+    let now = 0;
+    const fixture = interceptorFixture(null, chat, {
+        timeoutMs: 10,
+        now: () => now,
+        lookup: async () => {
+            now += 2 * 60 * 1000;
+            throw new TypeError('Failed to fetch');
+        },
+    });
+    const aborted = [];
+    await fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
+    assert.deepEqual(aborted, [true]);
+    assert.equal(fixture.lookups.length, 5);
+    assert.deepEqual(fixture.applied, []);
+    assert.equal(fixture.context.runtime.lastGenerationRetrieval, null);
+    assert.match(fixture.context.runtime.lastError, /after 10 minutes of automatic restarts/);
+});
 
 test('stopping a reply cancels its lookup without applying a prompt or stopping CM jobs', async () => {
     let started;
@@ -368,7 +400,7 @@ test('an embedding lookup that is unavailable once still succeeds on its second 
     assert.equal(fixture.selections[0].ranks, ranks);
     assert.equal(fixture.context.runtime.lastGenerationRetrieval.assist.fallback, false);
     assert.deepEqual(fixture.notifications, [], 'Routine retry notices stay in the status panel instead of popping up.');
-    assert.equal(fixture.patches.some(patch => /attempt 2 of 2/.test(patch.roleplayGate?.message || '')), true);
+    assert.equal(fixture.patches.some(patch => /restarting \(attempt 2, up to 10 minutes\)/.test(patch.roleplayGate?.message || '')), true);
 });
 
 test('a permanent provider failure cancels without retrying or injecting local recall', async () => {
@@ -640,20 +672,21 @@ test('a Chronicle limit memory already yielded to stays in force while it is reb
     assert.deepEqual(fixture.applied, ['Memory.']);
 });
 
-test('embedding retrieval cancels when retries run out while the tab is hidden instead of pausing', async () => {
-    let attempts = 0;
+test('a hidden lookup restarts within the 10-minute cap and then cancels', async () => {
+    let now = 0;
     const fixture = interceptorFixture(null, chat, {
         timeoutMs: 10,
+        now: () => now,
         lookup: async () => {
-            attempts++;
+            now += 5 * 60 * 1000;
             throw new TypeError('Failed to fetch');
         },
     });
     fixture.context.document = { hidden: true };
     const aborted = [];
     await fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
-    assert.deepEqual(aborted, [true], 'a hidden tab cannot hold the reply open until the user returns');
-    assert.equal(attempts, 2, 'both attempts run while hidden, then the reply cancels');
+    assert.deepEqual(aborted, [true], 'a hidden tab cannot hold the reply open beyond the restart cap');
+    assert.equal(fixture.lookups.length, 2);
     assert.deepEqual(fixture.applied, []);
 });
 
@@ -668,8 +701,10 @@ test('RP Stop cancels a hidden embedding lookup immediately', async () => {
         removeEventListener: (name, cb) => listeners.get(name)?.delete(cb),
     };
     const fixture = interceptorFixture(null, chat, {
-        timeoutMs: 10,
-        lookup: async () => { throw new TypeError('Failed to fetch'); },
+        timeoutMs: 500,
+        lookup: (_world, _messages, options) => new Promise((_resolve, reject) => {
+            options.signal.addEventListener('abort', () => reject(options.signal.reason || new DOMException('Stopped', 'AbortError')), { once: true });
+        }),
     });
     fixture.context.document = doc;
     const aborted = [];
@@ -682,19 +717,27 @@ test('RP Stop cancels a hidden embedding lookup immediately', async () => {
     assert.equal(listeners.get('visibilitychange')?.size || 0, 0);
 });
 
-test('a lookup interrupted by background suspension spends the single retry and cancels', async () => {
+test('a lookup interrupted by background suspension restarts on the next attempt', async () => {
     let attempts = 0;
+    const ranks = new Map([['fact:returned', 1]]);
     const fixture = interceptorFixture(null, chat, { timeoutMs: 20 });
     fixture.context.document = { hidden: false };
     fixture.context.resolveRetrievalAssist = async () => {
         attempts++;
+        if (attempts === 1) {
+            return {
+                ranks: new Map(), terms: [],
+                assist: { mode: 'local', requestedMode: 'embedding-hybrid', fallback: true, reason: 'embedding-timeout', retryable: true, backgroundSuspended: true, error: 'Embedding lookup timed out' },
+            };
+        }
         return {
-            ranks: new Map(), terms: [],
-            assist: { mode: 'local', requestedMode: 'embedding-hybrid', fallback: true, reason: 'embedding-timeout', retryable: true, backgroundSuspended: true, error: 'Embedding lookup timed out' },
+            ranks, terms: [],
+            assist: { mode: 'embedding-hybrid', fallback: false, reason: 'semantic-and-local', semanticMatches: 1 },
         };
     };
     const aborted = [];
     await fixture.run([...chat], 60000, value => aborted.push(value), 'normal');
-    assert.deepEqual(aborted, [true]);
-    assert.equal(attempts, 2, 'background suspension no longer earns an extra attempt beyond the single retry');
+    assert.deepEqual(aborted, []);
+    assert.equal(attempts, 2);
+    assert.equal(fixture.selections[0].ranks, ranks);
 });

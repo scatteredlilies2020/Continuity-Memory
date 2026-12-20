@@ -5,7 +5,7 @@ import { getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&
 import { onRuntimeChange, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { createVectorStorageRequester, vectorStorageError } from './vector-storage-client.js?portable-vectors=1&cache-status=1&embedding-resume=1&hidden-timeout=1';
 import { embeddingRetryDelay, isRetryableEmbeddingError } from './embedding-retry.js?v=0.15.0-testing.30';
-import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1';
+import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1&lookup-restart=1';
 import { asRoleplayBlockingError } from './generation-policy.js?v=0.15.0-testing.30';
 import { embeddingCatchUpEligible, embeddingCoverageReady } from './embedding-policy.js?embedding-background=1&coverage-slack=1';
 import { embeddingCollectionId as collectionId } from './embedding-portability.js?branch-vectors=1';
@@ -30,6 +30,7 @@ const VECTOR_REQUEST_TIMEOUT_MS = 45000;
 const EMBEDDING_INSERT_TIMEOUT_MS = 180000;
 const EMBEDDING_STALL_RESTART_DELAY_MS = 10000;
 let indexingControl = 'running';
+let resumeIndexingAfterCancel = false;
 let memoryBuildHolds = 0;
 let memoryBuildEpoch = 0;
 const requestVectorStorage = createVectorStorageRequester();
@@ -247,17 +248,35 @@ export function isEmbeddingIndexHeldForMemoryBuild() {
 }
 
 export function pauseEmbeddingIndexing() {
+    resumeIndexingAfterCancel = false;
     indexingControl = 'paused';
     clearSyncTimers();
     for (const finish of activeRestartWaiters) finish();
     setIndexStatus({ status: 'pausing', phase: activeControllers.size ? 'Pausing after the current vector request' : 'Paused', error: '' });
 }
 
-export function stopEmbeddingIndexing() {
-    indexingControl = 'stopped';
+export function stopEmbeddingIndexing({ resumeAutomatically = false } = {}) {
     clearSyncTimers();
     for (const controller of activeControllers) controller.abort();
-    setIndexStatus({ status: 'stopped', phase: 'Stopped; completed vectors were preserved', error: '' });
+    if (!resumeAutomatically) {
+        resumeIndexingAfterCancel = false;
+        indexingControl = 'stopped';
+        setIndexStatus({ status: 'stopped', phase: 'Stopped; completed vectors were preserved', error: '' });
+        return;
+    }
+    // Internal chat/attachment switches cancel the previous world's requests.
+    // Keep the old build from publishing an error, then let automatic
+    // indexing run again for the memory that replaces it.
+    resumeIndexingAfterCancel = true;
+    indexingControl = 'stopped';
+    const resume = () => {
+        if (!resumeIndexingAfterCancel) return;
+        resumeIndexingAfterCancel = false;
+        indexingControl = 'running';
+    };
+    const pending = [...activeWorldSyncs.values()];
+    if (!pending.length) resume();
+    else Promise.allSettled(pending).then(resume);
 }
 
 export async function resumeEmbeddingIndexing(world) {
