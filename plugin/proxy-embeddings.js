@@ -8,11 +8,11 @@ import { pathToFileURL } from 'node:url';
  */
 const resolvedEmbeddingEndpoints = new Map();
 
-// The browser gives up on a vector request after 45 seconds. Without the same
-// bound, a connection that was accepted but never answered keeps the server
-// request waiting until the socket itself gives up, long after the browser has
-// moved on.
-export const EMBEDDING_REQUEST_TIMEOUT_MS = 45000;
+// The browser gives up on a retrieval lookup after 60 seconds and a vector
+// request after 65 seconds. Keep a slightly longer server cap so a slow I2P
+// tunnel connect can finish and report its own result before the socket is
+// abandoned.
+export const EMBEDDING_REQUEST_TIMEOUT_MS = 65000;
 
 async function fetchWithin(host, url, options, name, timeoutMs) {
     const controller = new AbortController();
