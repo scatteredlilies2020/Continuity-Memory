@@ -18,7 +18,7 @@ test('roleplay uses bounded optional semantic retrieval without starting index b
 
 test('embedding inserts get a long stall watchdog and recover from transient failures', async () => {
     const source = await import('node:fs/promises').then(fs => fs.readFile(new URL('../extension/embedding-retrieval.js', import.meta.url), 'utf8'));
-    assert.match(source, /VECTOR_REQUEST_TIMEOUT_MS = 45000/u);
+    assert.match(source, /VECTOR_REQUEST_TIMEOUT_MS = 65000/u);
     assert.match(source, /EMBEDDING_INSERT_TIMEOUT_MS = 180000/u);
     assert.match(source, /if \(!isRetryableEmbeddingError\(error\)\) throw error/u);
     assert.match(source, /const timeoutMs = route === 'insert' \? EMBEDDING_INSERT_TIMEOUT_MS : VECTOR_REQUEST_TIMEOUT_MS/u);

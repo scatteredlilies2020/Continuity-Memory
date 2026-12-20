@@ -1,6 +1,6 @@
 import { errorChainText, isTransientApiError } from './errors.js?v=0.15.0-testing.30';
 
-export const GENERATION_RETRIEVAL_TIMEOUT_MS = 30000;
+export const GENERATION_RETRIEVAL_TIMEOUT_MS = 60000;
 // A lookup that times out or is interrupted by a transient error restarts
 // until it succeeds, the user stops generating, or this total elapsed budget
 // expires.

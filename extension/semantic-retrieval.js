@@ -11,7 +11,7 @@ import { buildThinkingRequest } from './thinking-policy.js?v=0.15.0-testing.30&c
 import { buildRetrievalSystemPrompt, DEFAULT_RETRIEVAL_QUERY_TEMPLATE, DEFAULT_RETRIEVAL_SYSTEM_PROMPT, renderPromptTemplate } from './prompts.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&events-rule=1';
 import { connectionProfileModel, isolatedProfileOptions, isolatedProfilePayload } from './profile-request-policy.js?v=0.15.0-testing.30';
 import { outputTokenPayload } from './model-compatibility.js?v=0.15.0-testing.30';
-import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1&lookup-restart=1';
+import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1&lookup-restart=1&longer-timeouts=1';
 
 const cache = new Map();
 const pending = new Map();

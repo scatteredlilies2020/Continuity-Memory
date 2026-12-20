@@ -5,7 +5,7 @@ import { getSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&
 import { onRuntimeChange, runtime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { createVectorStorageRequester, vectorStorageError } from './vector-storage-client.js?portable-vectors=1&cache-status=1&embedding-resume=1&hidden-timeout=1';
 import { embeddingRetryDelay, isRetryableEmbeddingError } from './embedding-retry.js?v=0.15.0-testing.30';
-import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1&lookup-restart=1';
+import { checkRetrievalDeadline } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1&lookup-restart=1&longer-timeouts=1';
 import { asRoleplayBlockingError } from './generation-policy.js?v=0.15.0-testing.30';
 import { embeddingCatchUpEligible, embeddingCoverageReady } from './embedding-policy.js?embedding-background=1&coverage-slack=1';
 import { embeddingCollectionId as collectionId } from './embedding-portability.js?branch-vectors=1';
@@ -26,7 +26,7 @@ const buildRecords = new Map();
 // Hashing every record is too slow to repeat on each runtime update while a
 // reply waits, so each memory revision's records are hashed once.
 const revisionRecords = new WeakMap();
-const VECTOR_REQUEST_TIMEOUT_MS = 45000;
+const VECTOR_REQUEST_TIMEOUT_MS = 65000;
 const EMBEDDING_INSERT_TIMEOUT_MS = 180000;
 const EMBEDDING_STALL_RESTART_DELAY_MS = 10000;
 let indexingControl = 'running';

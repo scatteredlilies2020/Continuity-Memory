@@ -160,13 +160,13 @@ test('timed-out AI expansion never injects late search phrases', async () => {
     assert.deepEqual(result.terms, []);
 });
 
-test('visible generation has a thirty-second remote response budget', async t => {
-    assert.equal(GENERATION_RETRIEVAL_TIMEOUT_MS, 30000);
+test('visible generation has a sixty-second remote response budget', async t => {
+    assert.equal(GENERATION_RETRIEVAL_TIMEOUT_MS, 60000);
     let delay;
     t.mock.method(globalThis, 'setTimeout', (_callback, ms) => { delay = ms; return 1; });
     t.mock.method(globalThis, 'clearTimeout', () => {});
     await resolveRetrievalAssist({ mode: 'embedding-hybrid', phase: 'generation', query: async () => new Map() });
-    assert.equal(delay, 30000);
+    assert.equal(delay, 60000);
 });
 
 for (const mode of ['embedding-hybrid', 'ai-expanded']) {
@@ -178,7 +178,7 @@ for (const mode of ['embedding-hybrid', 'ai-expanded']) {
         const complete = options => {
             signal = options.signal;
             options.onDispatch();
-            now = 30101;
+            now = 60101;
             return mode === 'ai-expanded' ? ['late phrase'] : new Map([['fact:late', 1]]);
         };
         const result = await resolveRetrievalAssist({ mode, phase: 'generation',
@@ -228,7 +228,7 @@ test('a lookup held past its deadline fails on completion and attaches no visibi
     const lookup = resolveRetrievalAssist({ mode: 'embedding-hybrid', phase: 'generation',
         query: () => { started(); return new Promise(resolve => { finish = () => resolve(new Map([['fact:late', 1]])); }); } });
     await ready;
-    now = 31000;
+    now = 61000;
     finish();
     const result = await lookup;
     assert.equal(result.assist.fallback, true);
@@ -264,7 +264,7 @@ test('retry dispatches inside one lookup cannot keep extending its deadline', as
             options.onDispatch();
             now = 20000;
             options.onDispatch();
-            now = 31000;
+            now = 61000;
             return ['late terms'];
         } });
     assert.equal(result.assist.reason, 'ai-timeout');

@@ -159,7 +159,7 @@ test('proxy embeddings reject malformed response data', async () => {
 });
 
 test('the provider request bound matches the browser’s 45-second vector request budget', () => {
-    assert.equal(EMBEDDING_REQUEST_TIMEOUT_MS, 45000);
+    assert.equal(EMBEDDING_REQUEST_TIMEOUT_MS, 65000);
 });
 
 test('each provider request is cancellable, and a request that answers within the bound is kept', async () => {
