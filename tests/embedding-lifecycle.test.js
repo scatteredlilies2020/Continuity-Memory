@@ -713,6 +713,19 @@ test('stop cancels the provider retry wait without sending another insert', asyn
     assert.equal(inserts, 1);
 });
 
+test('a world switch cancellation resumes automatic indexing for the next world', async () => {
+    let inserts = 0;
+    const { api, runtime } = harness(async url => {
+        if (url.endsWith('/list')) return json([]);
+        inserts++;
+        return json({ ok: true });
+    });
+    api.stopEmbeddingIndexing({ resumeAutomatically: true });
+    const result = await api.ensureEmbeddingIndex(runtime.world);
+    assert.equal(result.status, 'ready');
+    assert.ok(inserts > 0);
+});
+
 test('pause ends a provider retry wait immediately without claiming unsaved records', async () => {
     const waiting = deferred();
     let inserts = 0;

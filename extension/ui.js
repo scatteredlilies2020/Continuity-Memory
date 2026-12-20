@@ -14,7 +14,7 @@ import { freshResetResiduals, worldCounts } from './memory-model.js?historical-r
 import { clearPortableSnapshot, embedWorldInChat, getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { buildMemoryPrompt } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&raw-tail-recall=1&events-rule=1&auto-capacity=1';
 import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&recap-budget=1&events-rule=1&auto-capacity=1&embedding-resume=1&mobile-resume=1';
-import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1';
+import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1&lookup-restart=1';
 import { sanitizeChatExport } from './chat-sanitizer.js?attachment-history=1';
 import { MEMORY_VIEW_CATEGORIES, memoryViewerPage } from './memory-viewer.js?historical-recall=1&auto-capacity=1';
 import { describeMemoryEdit } from './memory-edit.js?historical-recall=1&auto-capacity=1';
@@ -39,7 +39,7 @@ import { completeDigestMessageCount, latestCompleteDigestMessageIndex, resolveDi
 import { resolveInjectionBudget } from './injection-budget.js?pending-recovery=1';
 import { bindCurrentChat, getBoundWorldId, getChatKey, getSettings, markWorldDeleted, resetConfigurationSettings, resetPromptSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
 import { blockSyncedRecovery } from './synced-recovery-policy.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
-import { queryEmbeddingMemory, embeddingProviderDescription, holdEmbeddingIndexingForMemoryBuild, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1&embedding-resume=1&mobile-resume=1&hidden-timeout=1';
+import { queryEmbeddingMemory, embeddingProviderDescription, holdEmbeddingIndexingForMemoryBuild, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1&embedding-resume=1&mobile-resume=1&hidden-timeout=1&lookup-restart=1';
 import { embeddingModelChoices, resolveEmbeddingConnection } from './embedding-provider.js?embedding-discovery=3';
 import { fetchDirectModelIds, fetchEmbeddingModelIds } from './model-discovery.js?embedding-discovery=3';
 import { bindModelSelector, populateModelSelector, syncModelSelector } from './model-selector.js?model-selection=1';
@@ -2276,7 +2276,7 @@ function syncAttachmentSelection() {
     const boundId = getBoundWorldId();
     const active = attachmentSelection(readAttachmentHistory(getContext()), boundId);
     if (!active || active === boundId) return;
-    stopEmbeddingIndexing();
+    stopEmbeddingIndexing({ resumeAutomatically: true });
     invalidateRuntimeWork('Loaded this chat’s synced attachment selection.');
     bindCurrentChat(active);
     updateRuntime({ world: null, lastInjection: '', lastInjectionTokens: 0, lastGenerationRetrieval: null, nextRetrievalPreview: null });
@@ -2327,7 +2327,7 @@ async function commitAttachmentSwitch(context, assertCurrent, world, previous, r
         return Array.isArray(chat) ? chat[0]?.chat_metadata : null;
     });
     assertCurrent();
-    stopEmbeddingIndexing();
+    stopEmbeddingIndexing({ resumeAutomatically: true });
     clearRetrievalExpansionCache();
     invalidateRuntimeWork(retryStatus);
     bindCurrentChat(world.id);
@@ -2398,7 +2398,7 @@ async function deleteScope() {
         return result;
     }
     if (!window.confirm(`Erase every Continuity record in “${world.name}” and leave this chat with verified-empty memory? This is the same purge used by Erase everything & start over, without rebuilding afterward.`)) return { cancelled: true };
-    stopEmbeddingIndexing();
+    stopEmbeddingIndexing({ resumeAutomatically: true });
     clearRetrievalExpansionCache();
     try { await purgeEmbeddingIndex(world.id); }
     catch (error) { console.warn('[Continuity] Could not remove the deleted memory’s derived embedding index.', error); }
