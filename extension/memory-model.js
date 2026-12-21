@@ -385,11 +385,27 @@ const ENTITY_MERGE_STOP_WORDS = new Set([
     'private', 'secret', 'the', 'this', 'with',
 ]);
 
+// Duplicate-entity compaction compares every pair of entities after every
+// merge. The terms depend only on the text, so tokenize each text once.
+// Callers only read the returned set.
+const entityMergeTermsCache = new Map();
+const ENTITY_MERGE_TERMS_CACHE_LIMIT = 4000;
+
 function entityMergeTerms(value) {
-    return new Set((key(value)
+    const cacheKey = typeof value === 'string' ? value : null;
+    if (cacheKey !== null) {
+        const cached = entityMergeTermsCache.get(cacheKey);
+        if (cached) return cached;
+    }
+    const terms = new Set((key(value)
         .replace(/[’']/gu, '')
         .match(/[\p{L}\p{N}]+/gu) || [])
         .filter(term => term.length >= 3 && !ENTITY_MERGE_STOP_WORDS.has(term)));
+    if (cacheKey !== null) {
+        if (entityMergeTermsCache.size >= ENTITY_MERGE_TERMS_CACHE_LIMIT) entityMergeTermsCache.clear();
+        entityMergeTermsCache.set(cacheKey, terms);
+    }
+    return terms;
 }
 
 function entitySemanticOverlap(left, right) {
@@ -401,7 +417,20 @@ function entitySemanticOverlap(left, right) {
     return { shared, containment: shared / smaller };
 }
 
+const entityNameIdentityKeyCache = new Map();
+
 function entityNameIdentityKey(value) {
+    if (typeof value !== 'string') return computeEntityNameIdentityKey(value);
+    let cached = entityNameIdentityKeyCache.get(value);
+    if (cached === undefined) {
+        cached = computeEntityNameIdentityKey(value);
+        if (entityNameIdentityKeyCache.size >= ENTITY_MERGE_TERMS_CACHE_LIMIT) entityNameIdentityKeyCache.clear();
+        entityNameIdentityKeyCache.set(value, cached);
+    }
+    return cached;
+}
+
+function computeEntityNameIdentityKey(value) {
     let source = key(value).replace(/[’‘]/gu, "'");
     const possessed = source.match(/^[\p{L}\p{N} ._-]{1,80}'s\s+(.+)$/u);
     if (possessed) source = possessed[1];
@@ -462,8 +491,55 @@ function replaceEntityReferences(world, from, to) {
     }
 }
 
+// Whether two entities are duplicates depends only on their type, name,
+// description and whether a correction owns them. Almost every pair is
+// unchanged from one merge to the next, so remember the verdict per pair of
+// those four values instead of recomparing the whole roster after each merge.
+const entityDuplicateSignatureIds = new Map();
+const entityDuplicateVerdicts = new Map();
+const ENTITY_DUPLICATE_VERDICT_LIMIT = 200000;
+// Never handed out twice, so an id held by a pass in progress cannot come to
+// mean a different entity when the tables are emptied.
+let entityDuplicateSignatureCount = 0;
+const ENTITY_DUPLICATE_SIGNATURE_MAX = 0x3ffffff;
+
+function entityDuplicateSignature(entity) {
+    if (!entity || typeof entity !== 'object') return 0;
+    for (const field of ['type', 'name', 'description']) {
+        // Anything but plain text keeps the uncached comparison.
+        if (entity[field] != null && typeof entity[field] !== 'string') return 0;
+    }
+    // Absent fields stay distinct from empty text, and from each other.
+    const field = value => value === undefined ? 0 : value === null ? 1 : value;
+    const signature = JSON.stringify([entity.correctionId ? 1 : 0, field(entity.type), field(entity.name), field(entity.description)]);
+    let id = entityDuplicateSignatureIds.get(signature);
+    if (id === undefined) {
+        if (entityDuplicateSignatureIds.size >= ENTITY_MERGE_TERMS_CACHE_LIMIT) {
+            entityDuplicateSignatureIds.clear();
+            entityDuplicateVerdicts.clear();
+        }
+        if (entityDuplicateSignatureCount >= ENTITY_DUPLICATE_SIGNATURE_MAX) return 0;
+        id = ++entityDuplicateSignatureCount;
+        entityDuplicateSignatureIds.set(signature, id);
+    }
+    return id;
+}
+
+function knownDuplicateEntity(left, right, leftSignature, rightSignature) {
+    if (!leftSignature || !rightSignature) return semanticallyDuplicateEntity(left, right);
+    const pair = leftSignature * 0x4000000 + rightSignature;
+    let verdict = entityDuplicateVerdicts.get(pair);
+    if (verdict === undefined) {
+        verdict = semanticallyDuplicateEntity(left, right);
+        if (entityDuplicateVerdicts.size >= ENTITY_DUPLICATE_VERDICT_LIMIT) entityDuplicateVerdicts.clear();
+        entityDuplicateVerdicts.set(pair, verdict);
+    }
+    return verdict;
+}
+
 function compactDuplicateEntities(world) {
     if (!Array.isArray(world?.entities)) return 0;
+    const signatures = world.entities.map(entityDuplicateSignature);
     let removed = 0;
     let left = 0;
     while (left < world.entities.length) {
@@ -471,7 +547,7 @@ function compactDuplicateEntities(world) {
         let merged = false;
         for (let right = left + 1; right < world.entities.length; right++) {
             const duplicate = world.entities[right];
-            if (!semanticallyDuplicateEntity(canonical, duplicate)) continue;
+            if (!knownDuplicateEntity(canonical, duplicate, signatures[left], signatures[right])) continue;
             const preferred = preferredEntityCanonical(canonical, duplicate);
             const other = preferred === canonical ? duplicate : canonical;
             preferred.aliases = safeEntityAliases(preferred.name, preferred.type, [
@@ -481,7 +557,11 @@ function compactDuplicateEntities(world) {
             preferred.importance = Math.max(Number(preferred.importance || 0), Number(other.importance || 0));
             preferred.sources = mergedSources(preferred.sources || [], other.sources || []);
             replaceEntityReferences(world, other.name, preferred.name);
-            world.entities.splice(world.entities.indexOf(other), 1);
+            const otherIndex = world.entities.indexOf(other);
+            world.entities.splice(otherIndex, 1);
+            signatures.splice(otherIndex, 1);
+            // The survivor absorbed the other entity's description.
+            signatures[world.entities.indexOf(preferred)] = entityDuplicateSignature(preferred);
             removed++;
             merged = true;
             break;
@@ -1359,7 +1439,9 @@ export function mergeExtraction(world, result, meta) {
     for (const resolution of result.identityResolutions || []) applyIdentityResolution(world, resolution, meta);
     applyDescriptionIdentityResolutions(world, meta);
     removeCrossEntityCanonicalAliases(world.entities);
-    reconcileCanonicalKnowledgeFacts(world);
+    // The passes below read the entity roster without changing it, so they can
+    // share one subject index instead of scanning every entity per record.
+    withCanonicalSubjectIndex(world, () => reconcileCanonicalKnowledgeFacts(world));
 
     withCanonicalSubjectIndex(world, () => mergeArray(world, 'facts', world.facts, result.facts, item => addressFactIdentity(item, world) || `${key(item.subject)}|${key(item.predicate)}|${key(item.category)}`, meta, 'fact', (item, existing, indexedCurrent) => {
         const address = isAddressFact(item);
@@ -1382,22 +1464,34 @@ export function mergeExtraction(world, result, meta) {
 
     if (meta.allowStateUpdates !== false) applyActiveStates(world, result, meta, digestTemporal);
 
-    for (const relationship of result.relationships || []) {
-        if (!relationship || typeof relationship !== 'object' || text(relationship.targetId)) continue;
-        const pair = relationshipPairIdentity(relationship, world);
-        const existing = pair ? world.relationships.find(item => relationshipPairIdentity(item, world) === pair) : null;
-        if (existing?.id) relationship.targetId = existing.id;
-    }
-    mergeArray(world, 'relationships', world.relationships, result.relationships, item => relationshipPairIdentity(item, world), meta, 'relationship', (item, existing) => ({
-        from: existing?.from || canonicalMemorySubject(world, item.from),
-        to: existing?.to || canonicalMemorySubject(world, item.to),
-        kind: existing?.kind || text(item.kind) || 'relationship',
-        status: text(item.status),
-        dynamic: stableRelationshipDynamic(existing, item),
-        importance: clampImportance(item.importance),
-        temporalAnchorId: digestTemporal.anchorId,
-    }), preserveHistoricalRecord, result);
-    reconcileCanonicalKnowledgeFacts(world);
+    withCanonicalSubjectIndex(world, () => {
+        // Stored pairs do not change during this pre-pass: resolve each once
+        // and keep the first match, as the per-relationship scan did.
+        let storedPairs = null;
+        for (const relationship of result.relationships || []) {
+            if (!relationship || typeof relationship !== 'object' || text(relationship.targetId)) continue;
+            const pair = relationshipPairIdentity(relationship, world);
+            if (pair && !storedPairs) {
+                storedPairs = new Map();
+                for (const item of world.relationships) {
+                    const storedPair = relationshipPairIdentity(item, world);
+                    if (!storedPairs.has(storedPair)) storedPairs.set(storedPair, item);
+                }
+            }
+            const existing = pair ? storedPairs.get(pair) : null;
+            if (existing?.id) relationship.targetId = existing.id;
+        }
+        mergeArray(world, 'relationships', world.relationships, result.relationships, item => relationshipPairIdentity(item, world), meta, 'relationship', (item, existing) => ({
+            from: existing?.from || canonicalMemorySubject(world, item.from),
+            to: existing?.to || canonicalMemorySubject(world, item.to),
+            kind: existing?.kind || text(item.kind) || 'relationship',
+            status: text(item.status),
+            dynamic: stableRelationshipDynamic(existing, item),
+            importance: clampImportance(item.importance),
+            temporalAnchorId: digestTemporal.anchorId,
+        }), preserveHistoricalRecord, result);
+        reconcileCanonicalKnowledgeFacts(world);
+    });
 
     // Events are immutable history. Deduplicate only the same event extracted from overlapping ranges.
     for (const raw of result.events || []) {
