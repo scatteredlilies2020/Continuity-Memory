@@ -3820,6 +3820,13 @@ function relationshipEndpointAlternation(value) {
     return relationshipEndpointVariants(value).sort((left, right) => right.length - left.length).map(escaped).join('|');
 }
 
+// The name-specific role patterns depend only on the two endpoint names, the
+// kind and the dynamic. A replay asks about every stored relationship again
+// on every merge and each answer compiles ten patterns, so remember them.
+// Callers only read the result.
+const relationshipRoleEvidenceCache = new Map();
+const RELATIONSHIP_ROLE_EVIDENCE_CACHE_LIMIT = 4000;
+
 function qualifiedRelationshipRoleEvidence(entityName, relationship) {
     const name = cleanText(entityName);
     const other = normalized(relationship?.from) === normalized(name)
@@ -3827,6 +3834,24 @@ function qualifiedRelationshipRoleEvidence(entityName, relationship) {
     if (!name || !other) return { roles: [], family: '', nameIsSenior: false, nameIsJunior: false };
     const dynamic = cleanText(relationship?.dynamic).replace(/^Relationship between [^:]{2,180}:\s*/iu, '');
     const kind = cleanText(relationship?.kind);
+    const relationText = `${kind} ${dynamic}`;
+    // Every role below belongs to one of two families, and both family tests
+    // need one of these words. Without them there is no role and no family,
+    // so skip the name-specific patterns.
+    if (!/\b(?:Jedi|Sith)\b/iu.test(relationText)) return { roles: [], family: '', nameIsSenior: false, nameIsJunior: false };
+    const cacheKey = JSON.stringify([name, other, kind, dynamic]);
+    let evidence = relationshipRoleEvidenceCache.get(cacheKey);
+    if (!evidence) {
+        evidence = qualifiedRoleEvidenceFor(name, other, kind, dynamic);
+        Object.freeze(evidence.roles);
+        Object.freeze(evidence);
+        if (relationshipRoleEvidenceCache.size >= RELATIONSHIP_ROLE_EVIDENCE_CACHE_LIMIT) relationshipRoleEvidenceCache.clear();
+        relationshipRoleEvidenceCache.set(cacheKey, evidence);
+    }
+    return evidence;
+}
+
+function qualifiedRoleEvidenceFor(name, other, kind, dynamic) {
     const relationText = `${kind} ${dynamic}`;
     const namePattern = relationshipEndpointAlternation(name);
     const otherPattern = relationshipEndpointAlternation(other);
@@ -4228,11 +4253,28 @@ function relationshipBackedEntityDescription(result, world, entity, messages) {
 export function recoverRelationshipBackedEntityDescriptions(result, world, messages) {
     let recovered = 0;
     const knownNames = characterProfileKnownNames([...(world?.entities || []), ...(result?.entities || [])]);
+    // Neither names nor relationships change inside the loop below, so resolve
+    // both lookups once instead of rescanning every record for every entity.
+    // Each bucket keeps the list order; the name lookup keeps the first match.
+    const storedByName = new Map();
+    for (const item of world?.entities || []) {
+        const nameKey = normalized(item?.name);
+        if (!storedByName.has(nameKey)) storedByName.set(nameKey, item);
+    }
+    const relationshipsByEndpoint = new Map();
+    for (const relationship of [...(world?.relationships || []), ...(result?.relationships || [])]) {
+        const from = normalized(relationship?.from);
+        const to = normalized(relationship?.to);
+        for (const endpoint of from === to ? [from] : [from, to]) {
+            if (!relationshipsByEndpoint.has(endpoint)) relationshipsByEndpoint.set(endpoint, []);
+            relationshipsByEndpoint.get(endpoint).push(relationship);
+        }
+    }
     for (const entity of result?.entities || []) {
-        const stored = (world?.entities || []).find(item => normalized(item?.name) === normalized(entity?.name));
-        const relationships = [...(world?.relationships || []), ...(result?.relationships || [])]
-            .filter(relationship => !recordHasCopiedStatusPanel(relationship) && [relationship?.from, relationship?.to]
-                .some(endpoint => normalized(endpoint) === normalized(entity?.name)));
+        const entityNameKey = normalized(entity?.name);
+        const stored = storedByName.get(entityNameKey);
+        const relationships = (relationshipsByEndpoint.get(entityNameKey) || [])
+            .filter(relationship => !recordHasCopiedStatusPanel(relationship));
         const inferredRoles = [...new Set(relationships.flatMap(relationship =>
             qualifiedRelationshipRoleEvidence(entity?.name, relationship).roles))];
         const storedProfile = storedEntityProfile(stored);
