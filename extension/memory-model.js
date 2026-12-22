@@ -1242,6 +1242,27 @@ function applyActiveScene(world, result, meta, digestTemporal) {
     }
 }
 
+// A hand-edited scene is stored only as an audit entry, so a replay would
+// return to the Digest's own scene. Reapply the edit right after the Digest it
+// was made on, and only while the edited fields still hold the reviewed text.
+function reapplySceneEdits(world, meta) {
+    const latest = scene => (scene?.sources || []).filter(source => source?.chatKey === meta.chatKey)
+        .reduce((newest, source) => !newest || Number(source.to) >= Number(newest.to) ? source : newest, null);
+    const same = (left, right) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+    for (const { manualEdit } of world.corrections || []) {
+        if (manualEdit?.category !== 'scene' || !manualEdit.before || !manualEdit.after) continue;
+        if (!sameRange(latest(world.scene), meta) || !sameRange(latest(manualEdit.before), meta)) continue;
+        const { before, after } = manualEdit;
+        const fields = ['location', 'time', 'participants', 'activity', 'mood'].filter(name => !same(before[name], after[name]));
+        const temporal = ['frame', 'relation', 'elapsed', 'certainty'].filter(name => !same(before.temporal?.[name], after.temporal?.[name]));
+        if (!fields.every(name => same(world.scene[name], before[name]))
+            || !temporal.every(name => same(world.scene.temporal?.[name], before.temporal?.[name]))) continue;
+        for (const name of fields) world.scene[name] = structuredClone(after[name]);
+        if (temporal.length) world.scene.temporal = { ...world.scene.temporal,
+            ...Object.fromEntries(temporal.map(name => [name, after.temporal?.[name]])) };
+    }
+}
+
 function applyActiveStates(world, result, meta, digestTemporal) {
     // Scene state is a replaceable snapshot, not historical memory. Advancing
     // the active timeline retires the previous scene snapshot automatically.
@@ -1617,6 +1638,7 @@ export function mergeExtraction(world, result, meta) {
     };
 
     compactDuplicateMemoryRecords(world);
+    if (meta.replayStoredExtraction) reapplySceneEdits(world, meta);
 
     // Chronicle C0 is derived from this immutable Digest range. Its active
     // recursive frontier materializes the compatibility `storySoFar` view.
