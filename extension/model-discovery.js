@@ -1,4 +1,4 @@
-import { DEFAULT_OPENROUTER_EMBEDDING_URL } from './embedding-provider.js?embedding-discovery=3';
+import { DEFAULT_OPENROUTER_EMBEDDING_URL, VOYAGE_EMBEDDING_MODELS } from './embedding-provider.js?embedding-discovery=3&voyage=1';
 
 const CHAT_STATUS_ROUTE = '/api/backends/chat-completions/status';
 
@@ -30,7 +30,10 @@ async function fetchModelIds(connection, fallback, headers, fetchFn) {
     return discoveredModelIds(response, await response.json().catch(() => ({})));
 }
 
-export function fetchEmbeddingModelIds(connection, headers, fetchFn = fetch) {
+export async function fetchEmbeddingModelIds(connection, headers, fetchFn = fetch) {
+    // Voyage does not expose a public model list. Use the built-in catalog so
+    // discovery works without a plugin, an extra request, or an API key.
+    if (connection?.source === 'voyage') return [...VOYAGE_EMBEDDING_MODELS];
     return fetchModelIds({ ...connection, embeddings: true }, embeddingDiscoveryRequest(connection), headers, fetchFn);
 }
 

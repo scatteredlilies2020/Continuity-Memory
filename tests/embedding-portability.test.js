@@ -240,6 +240,17 @@ test('saved model selection automatically uses the correct LOCAL connection with
     assert.deepEqual(selected.body, { source: 'vllm', model: provider.model, apiUrl: settings.embeddingProxyUrl });
     assert.deepEqual(settings, before);
     assert.match(selected.label, /saved with this index/);
+    const voyage = resolveIndexedEmbeddingProvider({
+        embeddingProvider: 'proxy', embeddingProxyUrl: 'https://local-proxy.example/api', embeddingProxyModel: 'local-model',
+        embeddingVoyageUrl: 'https://voyage-local.example/v1', embeddingVoyageModel: 'wrong-voyage-model',
+        embeddingVoyageSecretId: 'local-voyage-secret',
+    }, { source: 'voyage', model: 'voyage-4' });
+    assert.deepEqual(voyage.body, {
+        source: 'voyage', model: 'voyage-4', apiUrl: 'https://voyage-local.example/v1', secretId: 'local-voyage-secret',
+    });
+    assert.match(voyage.label, /Voyage AI · voyage-4 \(saved with this index\)/);
+    assert.deepEqual(portableEmbeddingDescriptor({ ...descriptor([7]), provider: voyage.body }, collectionId).provider,
+        { source: 'voyage', model: 'voyage-4' });
 });
 
 test('SillyTavern actual Vectra reader queries the migrated cache without any CM plugin', { skip: !process.env.CM_ST_ROOT }, async t => {

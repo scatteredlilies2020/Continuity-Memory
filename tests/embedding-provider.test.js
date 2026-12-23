@@ -49,6 +49,34 @@ test('allows an independent manual OpenRouter endpoint', () => {
     assert.match(provider.fingerprint, /router\.example/);
 });
 
+test('resolves a Voyage AI provider with its default endpoint and optional saved key ID', () => {
+    const provider = resolveEmbeddingProvider({
+        embeddingProvider: 'voyage',
+        embeddingVoyageModel: 'voyage-4',
+        embeddingVoyageSecretId: 'saved-voyage-secret',
+    });
+    assert.equal(provider.source, 'voyage');
+    assert.deepEqual(provider.body, {
+        source: 'voyage',
+        model: 'voyage-4',
+        apiUrl: 'https://api.voyageai.com/v1',
+        secretId: 'saved-voyage-secret',
+    });
+    assert.equal(provider.fingerprint, 'voyage:voyage-4:https://api.voyageai.com/v1');
+    assert.match(provider.label, /Voyage AI/);
+    const blankKey = resolveEmbeddingProvider({
+        embeddingProvider: 'voyage',
+        embeddingVoyageUrl: 'https://voyage-proxy.example/prefix/',
+        embeddingVoyageModel: 'voyage-4-lite',
+    });
+    assert.deepEqual(blankKey.body, {
+        source: 'voyage',
+        model: 'voyage-4-lite',
+        apiUrl: 'https://voyage-proxy.example/prefix',
+    });
+    assert.throws(() => resolveEmbeddingProvider({ embeddingProvider: 'voyage' }), /Voyage embedding model is required/);
+});
+
 test('rejects incomplete or unsafe proxy configuration', () => {
     assert.throws(() => resolveEmbeddingProvider({ embeddingProvider: 'proxy' }), /model is required/);
     assert.throws(() => resolveEmbeddingProvider({
@@ -71,13 +99,13 @@ test('falls back to all discovered models when providers do not label embeddings
     assert.deepEqual(embeddingModelChoices([{ id: 'model-b' }, { id: 'model-a' }]), ['model-a', 'model-b']);
 });
 
-test('both embedding model controls accept typed IDs while discovery remains optional', async () => {
+test('all embedding model controls accept typed IDs while discovery remains optional', async () => {
     const html = await readFile(new URL('../extension/settings.html', import.meta.url), 'utf8');
     const ui = await readFile(new URL('../extension/ui.js', import.meta.url), 'utf8');
-    for (const provider of ['proxy', 'openrouter']) {
+    for (const [provider, setting] of [['proxy', 'Proxy'], ['openrouter', 'OpenRouter'], ['voyage', 'Voyage']]) {
         const id = `continuity_embedding_${provider}_model`;
         assert.match(html, new RegExp(`<input[^>]+id="${id}"[^>]+type="text"[^>]+list="${id}_choices"`));
         assert.match(html, new RegExp(`<datalist id="${id}_choices">`));
-        assert.match(ui, new RegExp(`setSetting\\('#${id}', 'embedding${provider === 'proxy' ? 'Proxy' : 'OpenRouter'}Model'`));
+        assert.match(ui, new RegExp(`setSetting\\('#${id}', 'embedding${setting}Model'`));
     }
 });

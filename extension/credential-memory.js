@@ -10,6 +10,13 @@ export function directCredentialContext(settings, kind, keys) {
 }
 
 export function embeddingCredentialContext(settings, keys) {
+    if (settings.embeddingProvider === 'voyage') {
+        return {
+            setting: 'embeddingVoyageSecretId',
+            slot: keys.CUSTOM,
+            label: 'Continuity embedding Voyage AI key',
+        };
+    }
     const openRouter = settings.embeddingProvider === 'openrouter';
     return {
         setting: openRouter ? 'embeddingOpenRouterSecretId' : 'embeddingProxySecretId',

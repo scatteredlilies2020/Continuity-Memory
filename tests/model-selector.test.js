@@ -14,7 +14,7 @@ function controls() {
     return { input, select };
 }
 
-for (const provider of ['proxy', 'openrouter']) {
+for (const provider of ['proxy', 'openrouter', 'voyage']) {
     test(`${provider}: fetched dropdown selection saves and survives a settings render`, () => {
         const { input, select } = controls();
         let saved = 'model-a';
@@ -64,10 +64,10 @@ test('settings restore separate provider models without overwriting either catal
     assert.equal(openrouter.select.value, 'or-a');
 });
 
-test('both embedding providers expose native selectors wired alongside manual IDs', () => {
+test('all embedding providers expose native selectors wired alongside manual IDs', () => {
     const html = readFileSync(new URL('../extension/settings.html', import.meta.url), 'utf8');
     const ui = readFileSync(new URL('../extension/ui.js', import.meta.url), 'utf8');
-    for (const provider of ['proxy', 'openrouter']) {
+    for (const provider of ['proxy', 'openrouter', 'voyage']) {
         assert.match(html, new RegExp(`<select id="continuity_embedding_${provider}_model_select"`));
     }
     assert.match(ui, /bindModelSelector\(document.querySelector\(selector\), document.querySelector\(`\$\{selector\}_select`\)\)/);

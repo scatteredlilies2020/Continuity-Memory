@@ -9,26 +9,26 @@ import { SECRET_KEYS, secret_state, writeSecret } from '/scripts/secrets.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup } from '/scripts/popup.js';
 import { api } from './api.js?pending-recovery=1&storage-recovery=1&storage-conversion=1&build-memory-budget=3&build-lock=1&library-read-timeout=1&auto-capacity=1&mobile-resume=1';
 import { bindStorageConversionControls } from './storage-conversion-ui.js';
-import { buildNextChronicle, generateContinuationRecap, commitMemoryCorrection, continueQueue, eraseAllMemory, getLatestDigestUndoStatus, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maybeAutoExtract, repairDivergedBranch, repairTailRollback, restartHierarchyFromDigest, restartDigestFromScratch, reviewMemoryCorrection, testExtractor, undoLatestDigest } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1&events-rule=1&auto-capacity=1&mobile-resume=1';
+import { buildNextChronicle, generateContinuationRecap, commitMemoryCorrection, continueQueue, eraseAllMemory, getLatestDigestUndoStatus, getProcessingCoverage, getTailRollbackStatus, loadBoundWorld, maybeAutoExtract, repairDivergedBranch, repairTailRollback, restartHierarchyFromDigest, restartDigestFromScratch, reviewMemoryCorrection, testExtractor, undoLatestDigest } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1&events-rule=1&auto-capacity=1&mobile-resume=1&voyage=1';
 import { freshResetResiduals, worldCounts } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2&auto-capacity=1';
-import { clearPortableSnapshot, embedWorldInChat, getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
+import { clearPortableSnapshot, embedWorldInChat, getPortableSnapshot } from './portable.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1&voyage=1';
 import { buildMemoryPrompt } from './retrieval.js?v=0.15.0-testing.30&belief-wording=4&historical-recall=1&raw-tail-recall=1&events-rule=1&auto-capacity=1';
-import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&recap-budget=1&events-rule=1&auto-capacity=1&embedding-resume=1&mobile-resume=1';
+import { clearRetrievalExpansionCache, expandRetrievalTerms } from './semantic-retrieval.js?v=0.15.0-testing.30&belief-wording=4&bounded-recall=1&pending-recovery=1&retrieval-json=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&recap-budget=1&events-rule=1&auto-capacity=1&embedding-resume=1&mobile-resume=1&voyage=1';
 import { resolveRetrievalAssist } from './retrieval-assist.js?bounded-recall=1&catchup-gate=1&embedding-resume=1&hidden-timeout=1&lookup-restart=1&longer-timeouts=1';
 import { sanitizeChatExport } from './chat-sanitizer.js?attachment-history=1';
 import { MEMORY_VIEW_CATEGORIES, memoryViewerPage } from './memory-viewer.js?historical-recall=1&auto-capacity=1';
 import { describeMemoryEdit } from './memory-edit.js?historical-recall=1&auto-capacity=1';
 import { createMemoryEditForm } from './memory-edit-form.js';
-import { commitManualMemoryEdit } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1&events-rule=1&auto-capacity=1&mobile-resume=1';
+import { commitManualMemoryEdit } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1&events-rule=1&auto-capacity=1&mobile-resume=1&voyage=1';
 import { formatCorrectionPreview } from './memory-correction.js?historical-recall=1&auto-capacity=1';
 import { digestRepairInstruction } from './digest-repair.js';
 import { formatRecheckPreview } from './continuity-recheck.js?auto-capacity=1';
-import { reviewContinuityAlignment, commitContinuityAlignment, undoContinuityAlignment } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1&events-rule=1&auto-capacity=1&mobile-resume=1';
+import { reviewContinuityAlignment, commitContinuityAlignment, undoContinuityAlignment } from './engine.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&output-recovery=2&mobile-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&continuation-recap=1&recap-budget=1&events-rule=1&auto-capacity=1&mobile-resume=1&voyage=1';
 import { resolveCorrectionResponseTokens } from './correction-policy.js?pending-recovery=1';
 import { normalizeExtractionOutputTokens } from './memory-response-policy.js?pending-recovery=1';
 import { createContinuationPackage, prepareContinuationWorld } from './continuation-handoff.js?historical-recall=1&recap=1&raw-tail=1&verbatim=1&recap-budget=1&auto-capacity=1';
 import { canAddContinuationRecap, continuationRecapPrompt, CONTINUATION_RECAP_SYSTEM, createContinuationRecapMessage, selectContinuationDialogue, validateContinuationDialogue, validateContinuationRecap } from './continuation-recap.js?raw-tail=1&verbatim=1&recap-budget=1&auto-capacity=1';
-import { continuationRawTailStart } from './context-reducer.js?belief-wording=4&prepared-recall=1&pending-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&raw-tail=1&recap-budget=1&raw-tail-recall=1&events-rule=1&auto-capacity=1&mobile-resume=1';
+import { continuationRawTailStart } from './context-reducer.js?belief-wording=4&prepared-recall=1&pending-recovery=1&output-planning=1&health-status=1&provenance-recovery=2&storage-recovery=1&historical-recall=1&continuity-recheck=1&storage-conversion=1&chronicle-defer=3&digest-narrative=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&raw-tail=1&recap-budget=1&raw-tail-recall=1&events-rule=1&auto-capacity=1&mobile-resume=1&voyage=1';
 import { selectContinuationVerbatim } from './continuation-verbatim.js';
 import { ATTACHMENT_HISTORY_KEY, assertAttachmentMetadataWritable, attachmentSelection, loadPreviousAttachment, readAttachmentHistory, saveAttachmentSwitch, verifyAttachmentRestore } from './attachment-history.js';
 import { approveExtractionReview, regenerateExtractionReview, revertExtractionReviewDraft, selectExtractionReviewCandidate, updateExtractionReviewDraft } from './extraction-review.js';
@@ -37,16 +37,16 @@ import { isWorldBoundToOtherConversation, rankSuperiorSyncedWorlds, resolveMissi
 import { invalidateRuntimeWork, isRuntimeCancellation, runtime, onRuntimeChange, resumeRuntime, stopRuntime, updateRuntime } from './runtime.js?v=0.15.0-testing.30&cancel-status=1';
 import { completeDigestMessageCount, latestCompleteDigestMessageIndex, resolveDigestGroupSize, validateDigestGroupSize } from './digest-policy.js';
 import { resolveInjectionBudget } from './injection-budget.js?pending-recovery=1';
-import { bindCurrentChat, getBoundWorldId, getChatKey, getSettings, markWorldDeleted, resetConfigurationSettings, resetPromptSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
-import { blockSyncedRecovery } from './synced-recovery-policy.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1';
-import { queryEmbeddingMemory, embeddingProviderDescription, holdEmbeddingIndexingForMemoryBuild, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1&embedding-resume=1&mobile-resume=1&hidden-timeout=1&lookup-restart=1&longer-timeouts=1';
-import { embeddingModelChoices, resolveEmbeddingConnection } from './embedding-provider.js?embedding-discovery=3';
-import { fetchDirectModelIds, fetchEmbeddingModelIds } from './model-discovery.js?embedding-discovery=3';
+import { bindCurrentChat, getBoundWorldId, getChatKey, getSettings, markWorldDeleted, resetConfigurationSettings, resetPromptSettings, saveSettings } from './settings.js?v=0.15.0-testing.30&belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1&voyage=1';
+import { blockSyncedRecovery } from './synced-recovery-policy.js?belief-wording=4&pending-recovery=1&historical-recall=1&events-rule=1&voyage=1';
+import { queryEmbeddingMemory, embeddingProviderDescription, holdEmbeddingIndexingForMemoryBuild, inspectEmbeddingIndex, pauseEmbeddingIndexing, purgeEmbeddingIndex, rebuildEmbeddingIndex, resumeEmbeddingIndexing, scheduleEmbeddingIndexSync, stopEmbeddingIndexing } from './embedding-retrieval.js?v=0.15.0-testing.30&belief-wording=4&embedding-continuation=2&current-recall=1&bounded-recall=1&catchup-gate=1&pending-recovery=1&historical-recall=1&portable-vectors=1&cache-status=1&branch-vectors=1&revision-coverage=1&build-memory-budget=3&custom-effort=1&pinned-builds=7&embedding-background=1&embedding-during-build=1&recap-budget=1&events-rule=1&auto-capacity=1&coverage-slack=1&embedding-resume=1&mobile-resume=1&hidden-timeout=1&lookup-restart=1&longer-timeouts=1&voyage=1';
+import { embeddingModelChoices, resolveEmbeddingConnection } from './embedding-provider.js?embedding-discovery=3&voyage=1';
+import { fetchDirectModelIds, fetchEmbeddingModelIds } from './model-discovery.js?embedding-discovery=3&voyage=1';
 import { bindModelSelector, populateModelSelector, syncModelSelector } from './model-selector.js?model-selection=1';
-import { createCredentialMemory, directCredentialContext, embeddingCredentialContext } from './credential-memory.js?connection-memory=1';
+import { createCredentialMemory, directCredentialContext, embeddingCredentialContext } from './credential-memory.js?connection-memory=1&voyage=1';
 import { embedPortableMemoryInChatExport, getPortableSnapshotFromChatExport, parseChatExport, removePortableMemoryFromChatExport } from './chat-export-portability.js?attachment-history=1';
 import { forkWorldToBranch, recoverTruncatedChatPrefix } from './branch-cache.js?v=0.15.0-testing.30&historical-recall=1&tail-recovery=1&profile-owner=2&auto-capacity=1';
-import { inheritBranchEmbeddings } from './branch-embeddings.js?embedding-resume=1';
+import { inheritBranchEmbeddings } from './branch-embeddings.js?embedding-resume=1&voyage=1';
 import { clampReviewFontSize, DEFAULT_REVIEW_FONT_SIZE, extractionReviewRecoveryAction, pinchedReviewFontSize, REVIEW_FONT_STEP, touchDistance } from './review-display.js?v=0.15.0-testing.30';
 import { retrievalSnapshotDiagnostics } from './retrieval-snapshot.js?v=0.15.0-testing.30';
 import { buildNativeChatExportRequest, readNativeChatExportResponse } from './chat-export-request.js?v=0.15.0-testing.30';
@@ -55,8 +55,8 @@ import { DIRECT_CUSTOM_CHOICE, DIRECT_OPENROUTER_CHOICE, DIRECT_PROFILE_ID, dire
 import { connectionProfileHasModel } from './profile-request-policy.js?v=0.15.0-testing.30';
 import { isTransientApiError } from './errors.js?network-retry=1';
 import { clearHealthProblemHistory, continuityHealth, createHealthProblemTracker, dismissHealthProblems, notifyHealthProblem } from './health-status.js?storage-recovery=2&clear-problems=2&historical-recall=1&catchup-gate=3&chronicle-defer=3&digest-narrative=1&request-idle=1&quiet-toasts=1';
-import { describeCleanup, formatBytes, selectionBytes, selectionCount } from './storage-cleanup.js?storage-cleanup=1';
-import { bindStorageCleanupControls } from './storage-cleanup-ui.js?storage-cleanup=1';
+import { describeCleanup, formatBytes, selectionBytes, selectionCount } from './storage-cleanup.js?storage-cleanup=1&voyage=1';
+import { bindStorageCleanupControls } from './storage-cleanup-ui.js?storage-cleanup=1&voyage=1';
 
 let worlds = [];
 let attachmentSwitchBusy = false;
@@ -1482,19 +1482,32 @@ function updateInjectionPlacementUI(settings) {
 }
 
 function updateEmbeddingProviderUI(settings) {
-    const openRouter = settings.embeddingProvider === 'openrouter';
+    const provider = ['openrouter', 'voyage'].includes(settings.embeddingProvider) ? settings.embeddingProvider : 'proxy';
     renderCredentialInput('#continuity_embedding_api_key', embeddingCredentialContext(settings, SECRET_KEYS));
-    $('#continuity_embedding_provider_choice').val(openRouter ? 'openrouter' : 'proxy');
-    $('#continuity_embedding_key_label').text(openRouter ? 'OpenRouter API key' : 'Proxy password / embedding API key');
-    $('#continuity_embedding_api_key').attr('placeholder', openRouter ? 'Leave blank to keep the saved OpenRouter key' : 'Leave blank to keep the saved proxy password');
-    $('.continuity-embedding-proxy-setting').toggle(!openRouter);
-    $('.continuity-embedding-openrouter-setting').toggle(openRouter);
+    $('#continuity_embedding_provider_choice').val(provider);
+    const keyText = provider === 'openrouter'
+        ? ['OpenRouter API key', 'Leave blank to keep the saved OpenRouter key']
+        : provider === 'voyage'
+            ? ['Voyage AI API key', 'Leave blank to keep the saved Voyage AI key']
+            : ['Proxy password / embedding API key', 'Leave blank to keep the saved proxy password'];
+    $('#continuity_embedding_key_label').text(keyText[0]);
+    $('#continuity_embedding_api_key').attr('placeholder', keyText[1]);
+    $('.continuity-embedding-proxy-setting').toggle(provider === 'proxy');
+    $('.continuity-embedding-openrouter-setting').toggle(provider === 'openrouter');
+    $('.continuity-embedding-voyage-setting').toggle(provider === 'voyage');
     $('#continuity_embedding_proxy_url').val(settings.embeddingProxyUrl);
     $('#continuity_embedding_openrouter_url').val(settings.embeddingOpenRouterUrl);
+    $('#continuity_embedding_voyage_url').val(settings.embeddingVoyageUrl);
     setEmbeddingModelValue('#continuity_embedding_proxy_model', settings.embeddingProxyModel);
     setEmbeddingModelValue('#continuity_embedding_openrouter_model', settings.embeddingOpenRouterModel);
-    const slot = openRouter ? SECRET_KEYS.OPENROUTER : SECRET_KEYS.VLLM;
-    const stored = Array.isArray(secret_state[slot]) ? secret_state[slot].length > 0 : Boolean(secret_state[slot]);
+    setEmbeddingModelValue('#continuity_embedding_voyage_model', settings.embeddingVoyageModel);
+    const slot = provider === 'openrouter' ? SECRET_KEYS.OPENROUTER
+        : provider === 'voyage' ? SECRET_KEYS.CUSTOM : SECRET_KEYS.VLLM;
+    const entries = Array.isArray(secret_state[slot]) ? secret_state[slot] : [];
+    const stored = provider === 'voyage'
+        ? Boolean(settings.embeddingVoyageSecretId)
+            && entries.some(secret => secret?.id === settings.embeddingVoyageSecretId)
+        : entries.length > 0;
     $('#continuity_embedding_key_status').text(stored ? 'A password/key is saved for this provider.' : 'No password/key is saved for this provider.');
 }
 
@@ -1522,11 +1535,12 @@ function populateEmbeddingModels(selector, models, selected) {
 async function fetchEmbeddingModels() {
     await saveEmbeddingKey(false);
     const settings = getSettings();
-    const openRouter = settings.embeddingProvider === 'openrouter';
+    const provider = ['openrouter', 'voyage'].includes(settings.embeddingProvider) ? settings.embeddingProvider : 'proxy';
     const ids = await fetchEmbeddingModelIds(resolveEmbeddingConnection(settings), getRequestHeaders());
-    const current = openRouter ? settings.embeddingOpenRouterModel : settings.embeddingProxyModel;
+    const current = provider === 'openrouter' ? settings.embeddingOpenRouterModel
+        : provider === 'voyage' ? settings.embeddingVoyageModel : settings.embeddingProxyModel;
     const models = embeddingModelChoices(ids, current);
-    populateEmbeddingModels(openRouter ? '#continuity_embedding_openrouter_model' : '#continuity_embedding_proxy_model', models, current);
+    populateEmbeddingModels(`#continuity_embedding_${provider}_model`, models, current);
     $('#continuity_embedding_models_status').text(`${models.length} model option(s) loaded. Select a model above, or type a missing embedding model ID manually.`);
     return models;
 }
@@ -2843,19 +2857,23 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
         scheduleEmbeddingIndexSync(runtime.world, 0);
     });
     setSetting('#continuity_retrieval_messages', 'retrievalQueryMessages', value => Math.min(50, Math.max(2, Number(value) || 6)));
-    setSetting('#continuity_embedding_provider_choice', 'embeddingProvider', value => value === 'openrouter' ? 'openrouter' : 'proxy');
+    setSetting('#continuity_embedding_provider_choice', 'embeddingProvider', value => ['openrouter', 'voyage'].includes(value) ? value : 'proxy');
     bindCredentialInput('#continuity_embedding_api_key');
     setSetting('#continuity_embedding_proxy_url', 'embeddingProxyUrl', value => String(value || '').trim());
     setSetting('#continuity_embedding_openrouter_url', 'embeddingOpenRouterUrl', value => String(value || '').trim());
+    setSetting('#continuity_embedding_voyage_url', 'embeddingVoyageUrl', value => String(value || '').trim());
     setSetting('#continuity_embedding_proxy_model', 'embeddingProxyModel', value => String(value || '').trim());
     setSetting('#continuity_embedding_openrouter_model', 'embeddingOpenRouterModel', value => String(value || '').trim());
+    setSetting('#continuity_embedding_voyage_model', 'embeddingVoyageModel', value => String(value || '').trim());
     for (const [selector, setting] of [
         ['#continuity_embedding_proxy_url', 'embeddingProxyUrl'],
         ['#continuity_embedding_openrouter_url', 'embeddingOpenRouterUrl'],
+        ['#continuity_embedding_voyage_url', 'embeddingVoyageUrl'],
         ['#continuity_embedding_proxy_model', 'embeddingProxyModel'],
         ['#continuity_embedding_openrouter_model', 'embeddingOpenRouterModel'],
+        ['#continuity_embedding_voyage_model', 'embeddingVoyageModel'],
     ]) rememberTextInput(selector, setting);
-    for (const provider of ['proxy', 'openrouter']) {
+    for (const provider of ['proxy', 'openrouter', 'voyage']) {
         const selector = `#continuity_embedding_${provider}_model`;
         bindModelSelector(document.querySelector(selector), document.querySelector(`${selector}_select`));
     }
@@ -2865,7 +2883,7 @@ export function initUI({ scheduleMemoryMaintenance = null } = {}) {
     $('#continuity_embedding_auto_sync').on('change', () => {
         if (getSettings().embeddingAutoSync && runtime.world) scheduleEmbeddingIndexSync(runtime.world, 0);
     });
-    $('#continuity_embedding_provider_choice, #continuity_embedding_proxy_url, #continuity_embedding_openrouter_url, #continuity_embedding_proxy_model, #continuity_embedding_openrouter_model').on('change', () => {
+    $('#continuity_embedding_provider_choice, #continuity_embedding_proxy_url, #continuity_embedding_openrouter_url, #continuity_embedding_voyage_url, #continuity_embedding_proxy_model, #continuity_embedding_openrouter_model, #continuity_embedding_voyage_model').on('change', () => {
         if (runtime.world) scheduleEmbeddingIndexSync(runtime.world, 0);
     });
     $('#continuity_embedding_save_key').on('click', () => {

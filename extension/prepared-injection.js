@@ -20,7 +20,7 @@ export function injectionScope(settings, contextSize) {
     const keys = [
         'injectionBudgetTokens', 'injectionInstruction', 'injectionPosition', 'injectionDepth', 'injectionRole',
         'storySoFarEnabled', 'retrievalMode', 'retrievalQueryMessages', 'embeddingProvider',
-        'embeddingProxyUrl', 'embeddingProxyModel', 'embeddingOpenRouterModel', 'embeddingTopK', 'embeddingThreshold',
+        'embeddingProxyUrl', 'embeddingProxyModel', 'embeddingOpenRouterModel', 'embeddingVoyageModel', 'embeddingTopK', 'embeddingThreshold',
     ];
     return JSON.stringify([contextSize, ...keys.map(key => settings[key])]);
 }

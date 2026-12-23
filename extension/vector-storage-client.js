@@ -1,4 +1,4 @@
-import { embeddingDescriptorFilename, portableEmbeddingDescriptor, unavailableEmbeddingRecords } from './embedding-portability.js?cache-status=1';
+import { embeddingDescriptorFilename, portableEmbeddingDescriptor, unavailableEmbeddingRecords } from './embedding-portability.js?cache-status=1&voyage=1';
 
 const STANDALONE_BASE = '/api/plugins/continuity-memory/vectors/native';
 const SILLYTAVERN_BASE = '/api/vector';

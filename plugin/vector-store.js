@@ -6,7 +6,7 @@ import { atomicStorageJson, decodeStorageJson, readStorageJson, repackStorageJso
 
 const STORE_VERSION = 2;
 const COLLECTION_RE = /^[a-zA-Z0-9_-]{1,160}$/;
-const SUPPORTED_SOURCES = new Set(['vllm', 'openrouter']);
+const SUPPORTED_SOURCES = new Set(['vllm', 'openrouter', 'voyage']);
 const locks = new Map();
 // Raised inside the locked section of every operation that removes vectors.
 // An insert requests its vectors outside the lock; when vectors were removed
@@ -269,9 +269,10 @@ export async function embedBatchesInOrder(texts, embedBatch, { batchSize = 10, c
     return results.flat();
 }
 
-export async function hostEmbedTexts({ provider, texts, directories }, { loadProxyHost = loadProxyEmbeddingHost } = {}) {
+export async function hostEmbedTexts({ provider, texts, directories, isQuery = false, secretId }, { loadProxyHost = loadProxyEmbeddingHost } = {}) {
     const host = await loadProxyHost();
-    const embedBatch = batch => getProxyBatchVector(batch, provider, directories, host);
+    const connection = secretId ? { ...provider, secretId } : provider;
+    const embedBatch = batch => getProxyBatchVector(batch, connection, directories, host, { isQuery });
     const results = await embedBatchesInOrder(texts, embedBatch, { batchSize: 10, concurrency: 2 });
     if (results.length !== texts.length) throw new Error(`Embedding provider returned ${results.length} vectors for ${texts.length} texts`);
     return results;
@@ -315,7 +316,10 @@ export function registerVectorRoutes(router, { embedTexts = hostEmbedTexts, stor
             // Paid embedding requests wait on the provider and must not hold the
             // collection lock: a slow service would otherwise stall every lookup
             // and index check for this collection until it answers.
-            const vectors = await embedTexts({ provider: location.provider, texts: items.map(item => item.text), directories: req.user.directories, isQuery: false });
+            const vectors = await embedTexts({
+                provider: location.provider, texts: items.map(item => item.text), directories: req.user.directories,
+                isQuery: false, secretId: typeof req.body.secretId === 'string' ? req.body.secretId : undefined,
+            });
             if (vectors.length !== items.length) throw new Error(`Embedding provider returned ${vectors.length} vectors for ${items.length} texts`);
             const additions = items.map((item, index) => {
                 if (!validVector(vectors[index])) throw new Error(`Embedding provider returned an invalid vector at index ${index}`);
@@ -365,7 +369,10 @@ export function registerVectorRoutes(router, { embedTexts = hostEmbedTexts, stor
             const topK = Math.min(1000, Math.max(1, Number(req.body.topK) || 10));
             const threshold = Math.min(1, Math.max(-1, Number(req.body.threshold) || 0));
             if (storage) await withLock(location.directory, () => read(req, location));
-            const [queryVector] = await embedTexts({ provider: location.provider, texts: [searchText], directories: req.user.directories, isQuery: true });
+            const [queryVector] = await embedTexts({
+                provider: location.provider, texts: [searchText], directories: req.user.directories,
+                isQuery: true, secretId: typeof req.body.secretId === 'string' ? req.body.secretId : undefined,
+            });
             if (!validVector(queryVector)) throw new Error('Embedding provider returned an invalid query vector');
             const results = await withLock(location.directory, async () => {
                 const store = await read(req, location);

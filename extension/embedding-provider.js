@@ -1,10 +1,28 @@
 export const EMBEDDING_PROVIDERS = Object.freeze({
     PROXY: 'proxy',
     OPENROUTER: 'openrouter',
+    VOYAGE: 'voyage',
 });
 
 export const DEFAULT_OPENAI_EMBEDDING_URL = 'https://api.openai.com';
 export const DEFAULT_OPENROUTER_EMBEDDING_URL = 'https://openrouter.ai/api/v1';
+export const DEFAULT_VOYAGE_EMBEDDING_URL = 'https://api.voyageai.com/v1';
+
+// Voyage has no public model-list endpoint, so its selector uses this built-in
+// catalog. Manual entry remains available for new or preview model IDs.
+export const VOYAGE_EMBEDDING_MODELS = Object.freeze([
+    'voyage-4-large',
+    'voyage-4',
+    'voyage-4-lite',
+    'voyage-4-nano',
+    'voyage-code-4',
+    'voyage-finance-2',
+    'voyage-law-2',
+    'voyage-3-large',
+    'voyage-3.5',
+    'voyage-3.5-lite',
+    'voyage-code-3',
+]);
 
 export function embeddingModelChoices(payload, currentModel = '') {
     const source = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
@@ -26,6 +44,10 @@ export function resolveEmbeddingConnection(settings = {}) {
         const apiUrl = validatedEndpoint(settings.embeddingOpenRouterUrl || DEFAULT_OPENROUTER_EMBEDDING_URL, 'OpenRouter endpoint URL');
         return { source: 'openrouter', apiUrl };
     }
+    if (settings.embeddingProvider === EMBEDDING_PROVIDERS.VOYAGE) {
+        const apiUrl = validatedEndpoint(settings.embeddingVoyageUrl || DEFAULT_VOYAGE_EMBEDDING_URL, 'Voyage endpoint URL');
+        return { source: 'voyage', apiUrl };
+    }
     const apiUrl = validatedEndpoint(settings.embeddingProxyUrl || DEFAULT_OPENAI_EMBEDDING_URL, 'Embedding proxy URL');
     return { source: 'vllm', apiUrl };
 }
@@ -41,6 +63,16 @@ export function resolveEmbeddingProvider(settings = {}) {
             label: `OpenRouter · ${model}`,
         };
     }
+    if (source === 'voyage') {
+        const model = required(settings.embeddingVoyageModel, 'Voyage embedding model');
+        const secretId = String(settings.embeddingVoyageSecretId || '').trim();
+        return {
+            source: 'voyage',
+            body: { source: 'voyage', model, apiUrl, ...(secretId ? { secretId } : {}) },
+            fingerprint: `voyage:${model}:${apiUrl}`,
+            label: `Voyage AI · ${model}`,
+        };
+    }
 
     const model = required(settings.embeddingProxyModel, 'Proxy embedding model');
     return {
@@ -54,8 +86,9 @@ export function resolveEmbeddingProvider(settings = {}) {
 export function resolveIndexedEmbeddingProvider(settings, saved) {
     if (!saved) return resolveEmbeddingProvider(settings);
     const provider = resolveEmbeddingProvider({ ...settings,
-        embeddingProvider: saved.source === 'openrouter' ? EMBEDDING_PROVIDERS.OPENROUTER : EMBEDDING_PROVIDERS.PROXY,
-        embeddingProxyModel: saved.model, embeddingOpenRouterModel: saved.model,
+        embeddingProvider: saved.source === 'openrouter' ? EMBEDDING_PROVIDERS.OPENROUTER
+            : saved.source === 'voyage' ? EMBEDDING_PROVIDERS.VOYAGE : EMBEDDING_PROVIDERS.PROXY,
+        embeddingProxyModel: saved.model, embeddingOpenRouterModel: saved.model, embeddingVoyageModel: saved.model,
     });
     return { ...provider, label: `${provider.label} (saved with this index)` };
 }

@@ -1,10 +1,14 @@
-import { cleanupRequest, describePlan, planIsEmpty, planStorageCleanup } from './storage-cleanup.js?storage-cleanup=1';
+import { cleanupRequest, describePlan, planIsEmpty, planStorageCleanup } from './storage-cleanup.js?storage-cleanup=1&voyage=1';
 
 // Which memory each chat uses, and which embedding model each source is set to.
 export function classificationOptions(settings) {
     return {
         chatWorlds: settings?.chatWorlds || {},
-        embeddingModels: { vllm: settings?.embeddingProxyModel, openrouter: settings?.embeddingOpenRouterModel },
+        embeddingModels: {
+            vllm: settings?.embeddingProxyModel,
+            openrouter: settings?.embeddingOpenRouterModel,
+            voyage: settings?.embeddingVoyageModel,
+        },
     };
 }
 

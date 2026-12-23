@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { discoveredModelIds, embeddingDiscoveryRequest, fetchDirectModelIds, fetchEmbeddingModelIds } from '../extension/model-discovery.js';
-import { resolveEmbeddingConnection, embeddingModelChoices } from '../extension/embedding-provider.js';
+import { resolveEmbeddingConnection, embeddingModelChoices, VOYAGE_EMBEDDING_MODELS } from '../extension/embedding-provider.js';
 import { getModelCatalog } from '../plugin/model-discovery.js';
 import { readFile } from 'node:fs/promises';
 
@@ -114,6 +114,19 @@ test('the official OpenRouter embedding catalog is fetched without forwarding sa
             return { ...ok, json: async () => payload };
         },
     }), payload);
+});
+
+test('Voyage embedding discovery uses the built-in catalog without a network request', async () => {
+    let calls = 0;
+    const connection = resolveEmbeddingConnection({ embeddingProvider: 'voyage' });
+    const models = await fetchEmbeddingModelIds(connection, { 'X-CSRF-Token': 'test-token' }, async () => { calls++; throw new Error('unexpected request'); });
+    assert.deepEqual(models, [...VOYAGE_EMBEDDING_MODELS]);
+    assert.equal(calls, 0);
+    assert.ok(models.includes('voyage-4'));
+    const pluginCatalog = await getModelCatalog({ source: 'voyage', apiUrl: 'https://api.voyageai.com/v1', embeddings: true }, {}, {
+        async fetch() { throw new Error('unexpected request'); },
+    });
+    assert.deepEqual(pluginCatalog, { data: VOYAGE_EMBEDDING_MODELS.map(id => ({ id })) });
 });
 
 test('an upstream error cannot masquerade as successful embedding discovery with the saved model', () => {

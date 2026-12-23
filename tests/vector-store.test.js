@@ -204,6 +204,33 @@ test('CM vector routes persist, query, delete, and purge their own atomic store'
     assert.deepEqual((await call(router.routes.get('POST /vectors/list'), root, base)).payload, []);
 });
 
+test('vector routes pass the Voyage source, query flag, and selected key ID to embedding requests', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'continuity-voyage-vectors-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const router = mockRouter();
+    const requests = [];
+    registerVectorRoutes(router, { embedTexts: async request => {
+        requests.push({
+            isQuery: request.isQuery, secretId: request.secretId,
+            source: request.provider.source, model: request.provider.model, apiUrl: request.provider.apiUrl,
+        });
+        return request.texts.map(vectorFor);
+    } });
+    const voyage = { ...provider, source: 'voyage', model: 'voyage-4', apiUrl: 'https://api.voyageai.com/v1' };
+    const body = { ...voyage, collectionId: base.collectionId, secretId: 'voyage-secret-id' };
+    assert.equal((await call(router.routes.get('POST /vectors/insert'), root, { ...body, items: [{ hash: 11, text: 'north memory', index: 0 }] })).status, 200);
+    const queried = await call(router.routes.get('POST /vectors/query'), root, { ...body, searchText: 'north question', topK: 1, threshold: 0.5 });
+    assert.deepEqual(queried.payload.hashes, [11]);
+    assert.deepEqual(requests, [
+        { isQuery: false, secretId: 'voyage-secret-id', source: 'voyage', model: 'voyage-4', apiUrl: voyage.apiUrl },
+        { isQuery: true, secretId: 'voyage-secret-id', source: 'voyage', model: 'voyage-4', apiUrl: voyage.apiUrl },
+    ]);
+    const directory = path.join(root, 'continuity-memory', 'vectors', base.collectionId);
+    const [filename] = await fs.readdir(directory);
+    const stored = await readStorageJson(path.join(directory, filename));
+    assert.deepEqual(stored.provider, { source: 'voyage', model: 'voyage-4', apiUrl: voyage.apiUrl });
+});
+
 test('collection-only purge clears all providers, prevents legacy resurrection, and preserves other worlds', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'continuity-vector-purge-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));

@@ -16,7 +16,7 @@ export function portableEmbeddingDescriptor(value, collectionId) {
     }
     if (value.cleared === true && !value.hashes.length) return { version: 1, collectionId, cleared: true, hashes: [] };
     const { source, model } = value.provider || {};
-    if (!['vllm', 'openrouter'].includes(source) || typeof model !== 'string' || !model.trim() || model.length > 300) {
+    if (!['vllm', 'openrouter', 'voyage'].includes(source) || typeof model !== 'string' || !model.trim() || model.length > 300) {
         throw new Error('Invalid synced embedding model.');
     }
     // Endpoints can contain passwords/tokens or point at an untrusted server.

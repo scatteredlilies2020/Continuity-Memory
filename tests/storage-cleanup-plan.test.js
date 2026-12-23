@@ -129,9 +129,11 @@ test('plan and result summaries name what will happen in plain words', () => {
 });
 
 test('chat bindings and configured embedding models are read from the settings', () => {
-    assert.deepEqual(classificationOptions({ chatWorlds: { a: 'b' }, embeddingProxyModel: 'm', embeddingOpenRouterModel: 'o' }),
-        { chatWorlds: { a: 'b' }, embeddingModels: { vllm: 'm', openrouter: 'o' } });
-    assert.deepEqual(classificationOptions(undefined), { chatWorlds: {}, embeddingModels: { vllm: undefined, openrouter: undefined } });
+    assert.deepEqual(classificationOptions({ chatWorlds: { a: 'b' }, embeddingProxyModel: 'm', embeddingOpenRouterModel: 'o', embeddingVoyageModel: 'v' }),
+        { chatWorlds: { a: 'b' }, embeddingModels: { vllm: 'm', openrouter: 'o', voyage: 'v' } });
+    assert.deepEqual(classificationOptions(undefined), {
+        chatWorlds: {}, embeddingModels: { vllm: undefined, openrouter: undefined, voyage: undefined },
+    });
 });
 
 async function settle() { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); }

@@ -102,7 +102,7 @@ test('connection URLs, models, and secret references survive provider switches a
         }
         saved[`${kind}DirectProvider`] = 'openrouter';
     }
-    for (const provider of ['Proxy', 'OpenRouter']) {
+    for (const provider of ['Proxy', 'OpenRouter', 'Voyage']) {
         saved[`embedding${provider}Url`] = `https://${provider.toLowerCase()}.example/v1`;
         saved[`embedding${provider}Model`] = `embedding/${provider.toLowerCase()}`;
         saved[`embedding${provider}SecretId`] = `id-embedding-${provider}`;
@@ -119,6 +119,8 @@ test('connection URLs, models, and secret references survive provider switches a
     const defaults = (await loadSettings()).getSettings();
     assert.equal(defaults.embeddingProxySecretId, '');
     assert.equal(defaults.embeddingOpenRouterSecretId, '');
+    assert.equal(defaults.embeddingVoyageSecretId, '');
+    assert.equal(defaults.embeddingVoyageModel, 'voyage-4');
 });
 
 test('fresh settings retain lean guidance without retired migration add-ons', async () => {

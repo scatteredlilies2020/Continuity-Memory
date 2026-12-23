@@ -255,6 +255,7 @@
                         <select id="continuity_embedding_provider_choice" class="text_pole">
                             <option value="proxy">Custom / OpenAI-compatible proxy</option>
                             <option value="openrouter">OpenRouter</option>
+                            <option value="voyage">Voyage AI</option>
                         </select>
                     </label>
                     <div class="continuity-embedding-proxy-setting">
@@ -268,6 +269,12 @@
                             <input id="continuity_embedding_openrouter_url" class="text_pole" type="text" autocomplete="off" spellcheck="false" placeholder="https://openrouter.ai/api/v1 (default)">
                         </label>
                         <small>Leave blank for <code>https://openrouter.ai/api/v1</code>, or enter another OpenAI-compatible base URL.</small>
+                    </div>
+                    <div class="continuity-embedding-voyage-setting">
+                        <label>Voyage AI endpoint base URL
+                            <input id="continuity_embedding_voyage_url" class="text_pole" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.voyageai.com/v1 (default)">
+                        </label>
+                        <small>Leave blank for <code>https://api.voyageai.com/v1</code>. Voyage AI embeddings require the Continuity Memory server plugin. Searches are sent with <code>input_type: query</code>; indexed memory is sent with <code>input_type: document</code>.</small>
                     </div>
                     <label><span id="continuity_embedding_key_label">Proxy password / embedding API key</span>
                         <input id="continuity_embedding_api_key" class="text_pole" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
@@ -296,6 +303,29 @@
                             <input id="continuity_embedding_openrouter_model" class="text_pole" type="text" list="continuity_embedding_openrouter_model_choices" autocomplete="off" spellcheck="false" value="openai/text-embedding-3-large" placeholder="Enter an embedding model ID">
                             <datalist id="continuity_embedding_openrouter_model_choices">
                                 <option value="openai/text-embedding-3-large">openai/text-embedding-3-large</option>
+                            </datalist>
+                        </label>
+                    </div>
+                    <div class="continuity-embedding-voyage-setting">
+                        <label>Voyage AI embedding model
+                            <select id="continuity_embedding_voyage_model_select" class="text_pole" aria-label="Voyage AI embedding model">
+                                <option value="voyage-4">voyage-4</option>
+                            </select>
+                        </label>
+                        <label>Manual Voyage AI embedding model ID (optional)
+                            <input id="continuity_embedding_voyage_model" class="text_pole" type="text" list="continuity_embedding_voyage_model_choices" autocomplete="off" spellcheck="false" value="voyage-4" placeholder="Enter an embedding model ID">
+                            <datalist id="continuity_embedding_voyage_model_choices">
+                                <option value="voyage-4-large">voyage-4-large</option>
+                                <option value="voyage-4">voyage-4</option>
+                                <option value="voyage-4-lite">voyage-4-lite</option>
+                                <option value="voyage-4-nano">voyage-4-nano</option>
+                                <option value="voyage-code-4">voyage-code-4</option>
+                                <option value="voyage-finance-2">voyage-finance-2</option>
+                                <option value="voyage-law-2">voyage-law-2</option>
+                                <option value="voyage-3-large">voyage-3-large</option>
+                                <option value="voyage-3.5">voyage-3.5</option>
+                                <option value="voyage-3.5-lite">voyage-3.5-lite</option>
+                                <option value="voyage-code-3">voyage-code-3</option>
                             </datalist>
                         </label>
                     </div>

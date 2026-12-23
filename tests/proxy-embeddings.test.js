@@ -72,6 +72,55 @@ test('OpenRouter vector requests use the same custom base as discovery', async (
     assert.deepEqual(await hostEmbedTexts({ provider, texts: ['test'], directories: {} }, { loadProxyHost: async () => host }), [[1]]);
 });
 
+test('Voyage embeddings send query or document input_type and read the selected key ID', async () => {
+    const provider = { source: 'voyage', model: 'voyage-4', apiUrl: 'https://proxy.example/voyage' };
+    const directories = { root: 'test-user' };
+    const bodies = [];
+    const host = {
+        readKey(dirs, source, secretId) {
+            assert.equal(dirs, directories);
+            assert.equal(source, 'voyage');
+            assert.equal(secretId, 'saved-voyage-secret');
+            return 'voyage-key';
+        },
+        setAdditionalHeadersByType(headers, type, apiUrl, dirs) {
+            assert.equal(type, 'voyage');
+            assert.equal(apiUrl, provider.apiUrl);
+            assert.equal(dirs, directories);
+        },
+        async fetch(url, options) {
+            assert.equal(url.href, 'https://proxy.example/voyage/v1/embeddings');
+            assert.equal(options.headers.Authorization, 'Bearer voyage-key');
+            bodies.push(JSON.parse(options.body));
+            return { ok: true, json: async () => ({ data: [{ index: 0, embedding: [3] }] }) };
+        },
+    };
+    const loadProxyHost = async () => host;
+    assert.deepEqual(await hostEmbedTexts({ provider, texts: ['stored memory'], directories, isQuery: false, secretId: 'saved-voyage-secret' }, { loadProxyHost }), [[3]]);
+    assert.deepEqual(await hostEmbedTexts({ provider, texts: ['search query'], directories, isQuery: true, secretId: 'saved-voyage-secret' }, { loadProxyHost }), [[3]]);
+    assert.deepEqual(bodies, [
+        { input: ['stored memory'], model: 'voyage-4', input_type: 'document' },
+        { input: ['search query'], model: 'voyage-4', input_type: 'query' },
+    ]);
+});
+
+test('Voyage requests never borrow another custom-slot key when no Voyage key is saved', async () => {
+    let calls = 0;
+    const host = {
+        readKey() { throw new Error('no secret should be read'); },
+        setAdditionalHeadersByType() {},
+        async fetch() { calls++; throw new Error('no request should be made'); },
+    };
+    await assert.rejects(
+        hostEmbedTexts({
+            provider: { source: 'voyage', model: 'voyage-4', apiUrl: 'https://api.voyageai.com/v1' },
+            texts: ['stored memory'], directories: {}, isQuery: false,
+        }, { loadProxyHost: async () => host }),
+        error => error.status === 400 && /No Voyage AI API key is saved/.test(error.message),
+    );
+    assert.equal(calls, 0);
+});
+
 test('host embedding batches preserve prefixes, model, ST auth headers, and vector order', async () => {
     const provider = { source: 'vllm', apiUrl: 'https://proxy.example/prefix/v1/', model: 'embed-model' };
     const directories = { root: 'test-user' };

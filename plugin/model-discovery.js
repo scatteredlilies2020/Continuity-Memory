@@ -1,10 +1,11 @@
-import { DEFAULT_OPENROUTER_EMBEDDING_URL } from '../extension/embedding-provider.js';
+import { DEFAULT_OPENROUTER_EMBEDDING_URL, VOYAGE_EMBEDDING_MODELS } from '../extension/embedding-provider.js';
 import { connectionApiUrl, loadProxyEmbeddingHost, setConnectionHeaders } from './proxy-embeddings.js';
 
-const SOURCES = new Set(['custom', 'openrouter', 'vllm']);
+const SOURCES = new Set(['custom', 'openrouter', 'vllm', 'voyage']);
 
 export async function getModelCatalog(connection, directories, host) {
     const { source, apiUrl, embeddings } = connection;
+    if (source === 'voyage') return { data: VOYAGE_EMBEDDING_MODELS.map(id => ({ id })) };
     const publicEmbeddingCatalog = embeddings && source === 'openrouter'
         && apiUrl.replace(/\/+$/, '') === DEFAULT_OPENROUTER_EMBEDDING_URL;
     const url = connectionApiUrl(apiUrl, publicEmbeddingCatalog ? 'embeddings/models' : 'models', { appendVersion: source === 'vllm' });

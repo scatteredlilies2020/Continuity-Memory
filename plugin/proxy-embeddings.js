@@ -105,6 +105,11 @@ export async function loadProxyEmbeddingHost() {
 
 export function setConnectionHeaders(headers, { source, apiUrl, secretId }, directories, host) {
     if (source === 'openrouter') Object.assign(headers, host.openRouterHeaders);
+    if (source === 'voyage' && !secretId) {
+        // SillyTavern has no Voyage slot; its CUSTOM slot belongs to other
+        // connections, so an unsaved Voyage key must never borrow one.
+        throw Object.assign(new Error('No Voyage AI API key is saved for this connection. Enter a key in Continuity Memory embedding settings.'), { status: 400 });
+    }
     if (source !== 'vllm') {
         const key = host.readKey(directories, source, secretId);
         if (key) headers.Authorization = `Bearer ${key}`;
@@ -125,23 +130,27 @@ function preferKnownEndpoint(candidates, known) {
     return [candidates[index], ...candidates.slice(0, index), ...candidates.slice(index + 1)];
 }
 
-export async function getProxyBatchVector(texts, provider, directories, host, { timeoutMs = EMBEDDING_REQUEST_TIMEOUT_MS } = {}) {
+export async function getProxyBatchVector(texts, provider, directories, host, { timeoutMs = EMBEDDING_REQUEST_TIMEOUT_MS, isQuery = false } = {}) {
     const bound = Number(timeoutMs) > 0 ? Number(timeoutMs) : EMBEDDING_REQUEST_TIMEOUT_MS;
     const headers = { 'Content-Type': 'application/json' };
     const source = provider.source || 'vllm';
     setConnectionHeaders(headers, { ...provider, source }, directories, host);
-    const name = source === 'vllm' ? 'VLLM' : 'OpenRouter';
+    const name = source === 'vllm' ? 'VLLM' : source === 'voyage' ? 'Voyage' : 'OpenRouter';
     const cacheKey = `${source}|${provider.apiUrl}`;
     const candidates = preferKnownEndpoint(
-        source === 'vllm' ? proxyEmbeddingUrls(provider.apiUrl) : [connectionApiUrl(provider.apiUrl, 'embeddings')],
+        source === 'vllm' ? proxyEmbeddingUrls(provider.apiUrl)
+            : [connectionApiUrl(provider.apiUrl, 'embeddings', { appendVersion: source === 'voyage' })],
         resolvedEmbeddingEndpoints.get(cacheKey));
+    const requestBody = source === 'voyage'
+        ? { input: texts, model: provider.model, input_type: isQuery ? 'query' : 'document' }
+        : { input: texts, model: provider.model };
     /** @type {Error | undefined} */
     let lastError;
     for (const url of candidates) {
         const response = await fetchWithin(host, url, {
             method: 'POST',
             headers,
-            body: JSON.stringify({ input: texts, model: provider.model }),
+            body: JSON.stringify(requestBody),
         }, name, bound);
         if (!response.ok) {
             lastError = new Error(`${name}: Failed to get vector for text: ${response.status} ${response.statusText} ${await response.text()}`);

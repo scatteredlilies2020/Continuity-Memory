@@ -21,12 +21,13 @@ test('credential references are separate for every category and provider', () =>
             names.add(context.setting);
         }
     }
-    for (const provider of ['proxy', 'openrouter']) {
+    for (const provider of ['proxy', 'openrouter', 'voyage']) {
         const context = embeddingCredentialContext({ embeddingProvider: provider }, keys);
-        assert.equal(context.slot, keys[provider === 'openrouter' ? 'OPENROUTER' : 'VLLM']);
+        assert.equal(context.slot, keys[provider === 'openrouter' ? 'OPENROUTER' : provider === 'voyage' ? 'CUSTOM' : 'VLLM']);
+        if (provider === 'voyage') assert.equal(context.setting, 'embeddingVoyageSecretId');
         names.add(context.setting);
     }
-    assert.equal(names.size, 10);
+    assert.equal(names.size, 11);
 });
 
 test('switching providers saves each draft to its own slot and persists only references', async () => {

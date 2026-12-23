@@ -150,7 +150,7 @@ async function purge(req, collectionId, withLock) {
     // filesystem removal, and retain the old detached data as a backup only.
     const root = req.user.directories.root;
     const vectors = req.user.directories.vectors || path.join(root, 'vectors');
-    for (const source of ['vllm', 'openrouter']) {
+    for (const source of ['vllm', 'openrouter', 'voyage']) {
         const collection = path.join(vectors, source, collectionId);
         let entries;
         try { entries = await fs.readdir(collection, { withFileTypes: true }); }

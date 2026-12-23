@@ -1,4 +1,4 @@
-import { embeddingCollectionId } from './embedding-portability.js';
+import { embeddingCollectionId } from './embedding-portability.js?voyage=1';
 
 // Turns the server's read-only storage report into something a person can
 // review. The browser knows which memory each chat uses and which embedding
