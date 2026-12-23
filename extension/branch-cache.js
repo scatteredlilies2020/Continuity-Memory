@@ -31,6 +31,10 @@ function remapWorldChatKey(world, from, to) {
     for (const key of ['entities', 'facts', 'beliefs', 'states', 'relationships', 'events', 'capsules', 'arcs', 'eras', 'chronicle', 'extractions', 'threads', 'backgrounds']) {
         for (const item of remapped[key] || []) remapRefs(item);
     }
+    for (const { manualEdit } of remapped.corrections || []) {
+        remapRefs(manualEdit?.before);
+        remapRefs(manualEdit?.after);
+    }
     for (const correction of remapped.corrections || []) for (const operation of correction.operations || []) {
         if (Object.hasOwn(operation.protectedThrough || {}, from)) {
             operation.protectedThrough[to] = operation.protectedThrough[from];
