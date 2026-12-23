@@ -1,6 +1,6 @@
 import { ARCHIVE_SHARDS, COMPACT_STORAGE_VERSION, compactWorldStorage, restoreWorldStorage } from './storage-compaction.js';
 import { unsupportedStorageVersion } from './legacy-support.js';
-import { alignedReplayJournal, JOURNAL_CHUNK_SIZE, recordReplayJournal, snapshotForJournal } from './replay-journal.js';
+import { alignedReplayJournal, JOURNAL_CHUNK_SIZE, readableReplayJournal, recordReplayJournal, snapshotForJournal } from './replay-journal.js';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
 import { discardLegacyStorySnapshots } from './story-source.js?auto-capacity=1';
 import { syncChronicleBase } from './chronicle.js?auto-capacity=1';
@@ -317,7 +317,7 @@ export function createFileStorageApi({ fetchFn = globalThis.fetch, requestHeader
         };
         for (const category of READ_SHARDS) {
             const entries = Array.isArray(stored.shards[category]) ? stored.shards[category] : [];
-            const parts = await mapConcurrent(entries, 8, async (entry, part) => {
+            const reading = mapConcurrent(entries, 8, async (entry, part) => {
                 const shard = await readJsonFile(entry.file);
                 if (!shard || shard.worldId !== stored.id || shard.category !== category || Number(shard.part) !== part) {
                     throw storageError(`Stored memory shard is invalid (${entry.file})`);
@@ -327,6 +327,7 @@ export function createFileStorageApi({ fetchFn = globalThis.fetch, requestHeader
                 }
                 return shard.data;
             });
+            const parts = await (category === 'replayJournal' ? readableReplayJournal(reading) : reading);
             if (ARRAY_SHARDS.includes(category) || ARCHIVE_SHARDS.includes(category) || LEGACY_ARRAY_SHARDS.includes(category)) world[category] = parts.flat();
             else world[category] = parts.length ? parts[0] : (['sources', 'storySoFar'].includes(category) ? {} : null);
         }

@@ -16,8 +16,7 @@ const messages = Array.from({ length: 4000 }, (_, index) => ({
     index, name: index % 2 ? 'Guide' : 'Player', text: `Message ${index}.`, isUser: index % 2 === 0,
 }));
 
-function storage() {
-    const files = new Map();
+function storage(files = new Map()) {
     const reply = (body, status = 200) => ({ ok: status < 400, status, statusText: '',
         text: async () => typeof body === 'string' ? body : JSON.stringify(body), json: async () => body });
     return createFileStorageApi({ fetchFn: async (url, options) => {
@@ -193,6 +192,25 @@ test('a change that cannot be recorded never blocks a save, a repair or a branch
         const chat = await story(5), broken = structuredClone(chat.world);
         broken.replayJournal[1].undo = 'not JSON';
         assert.equal(forkWorldToBranch(broken, messages.slice(0, 37), `${chatKey} - Branch #1`, chatKey).retained, 4);
+    } finally { console.warn = warn; }
+});
+
+test('a missing or damaged history file never keeps a memory from opening', async () => {
+    const warn = console.warn; console.warn = () => {};
+    try {
+        for (const spoil of [(files, name) => files.delete(name), (files, name) => files.set(name, '{"cut'), (files, name) => files.set(name, '{}')]) {
+            const files = new Map(), chat = await story(4, storage(files)), { id } = chat.world, before = structuredClone(chat.world);
+            for (const name of [...files.keys()].filter(name => name.includes('-replayJournal-'))) spoil(files, name);
+            const { world } = await chat.api.getWorld(id);
+            same(world, before);
+            assert.deepEqual(world.replayJournal, []);
+            // The next save starts a new history and leaves nothing unreadable behind.
+            await chat.digest(4);
+            assert.equal((await chat.api.getWorld(id)).world.replayJournal.length, 1);
+            // Every other file is still required.
+            spoil(files, [...files.keys()].filter(name => name.includes('-facts-')).at(-1));
+            await assert.rejects(chat.api.getWorld(id));
+        }
     } finally { console.warn = warn; }
 });
 

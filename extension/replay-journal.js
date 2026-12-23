@@ -210,6 +210,16 @@ function extended(before, journal, after) {
     return trimmed([...entries, { undo, before: beforeHash, after: afterHash, staleBefore, stale: staleBefore || reextracted(before, after) }]);
 }
 
+// The history is stored in files of its own. One that is missing or damaged
+// must never keep the memory itself from opening.
+export async function readableReplayJournal(reading) {
+    try { return await reading; }
+    catch (error) {
+        console.warn('[Continuity] The stored undo history is unreadable; the memory opens without it.', error);
+        return [];
+    }
+}
+
 // Imported and restored memories keep their journal only while it matches.
 export function alignedReplayJournal(world) {
     const journal = validJournal(world?.replayJournal);

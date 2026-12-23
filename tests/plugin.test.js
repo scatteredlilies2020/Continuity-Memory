@@ -92,6 +92,16 @@ test('the plugin records undo history for Digest commits and ordinary saves', as
     assert.equal(world.extractions.length, 2);
     assert.equal(world.facts[0].importance, 5);
     assert.deepEqual(world.replayJournal, JSON.parse(JSON.stringify(repaired.replayJournal)));
+    // Losing the history files costs the history, never the memory.
+    const shards = path.join(root, 'continuity-memory', 'worlds', `${created.id}.shards`);
+    for (const name of await fs.readdir(shards)) if (name.startsWith('replayJournal-')) await fs.unlink(path.join(shards, name));
+    const opened = await read();
+    assert.deepEqual({ ...opened, replayJournal: 0 }, { ...world, replayJournal: 0 });
+    assert.deepEqual(opened.replayJournal, []);
+    assert.ok((await call(router.routes.get('GET /worlds'), root)).payload.worlds.every(item => !item.corrupt));
+    opened.facts[0].importance = 2;
+    assert.equal((await write(opened)).status, 200);
+    assert.equal((await read()).replayJournal.length, 1);
 });
 
 test('Digest delta commits survive duplicate submissions and serialize with ordinary revision-checked writes', async t => {

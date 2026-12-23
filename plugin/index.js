@@ -9,7 +9,7 @@ import { discardLegacyStorySnapshots } from '../extension/story-source.js';
 import { syncChronicleBase } from '../extension/chronicle.js';
 import { assertChronicleChanges } from '../extension/chronicle-validation.js';
 import { mergeExtraction } from '../extension/memory-model.js';
-import { alignedReplayJournal, JOURNAL_CHUNK_SIZE, recordReplayJournal, snapshotForJournal } from '../extension/replay-journal.js';
+import { alignedReplayJournal, JOURNAL_CHUNK_SIZE, readableReplayJournal, recordReplayJournal, snapshotForJournal } from '../extension/replay-journal.js';
 import { cancelDetachedJob, createDetachedJob, getDetachedJob, listDetachedJobs, lockDetachedJob, queueDetachedSource, stageDetachedPlan } from './detached-jobs.js';
 import { registerVectorRoutes } from './vector-store.js';
 import { registerModelDiscoveryRoute } from './model-discovery.js';
@@ -316,7 +316,7 @@ async function materializeStoredWorld(dirs, id, stored, { plainPaths = false } =
     };
     for (const category of READ_SHARDS) {
         const entries = Array.isArray(stored.shards[category]) ? stored.shards[category] : [];
-        const parts = await Promise.all(entries.map(async (entry, part) => {
+        const reading = Promise.all(entries.map(async (entry, part) => {
             if (plainPaths) await assertPlainStoragePath(shardFilePath(dirs, id, entry.file));
             const shard = await readJson(shardFilePath(dirs, id, entry.file));
             if (!shard || shard.worldId !== id || shard.category !== category || Number(shard.part) !== part
@@ -325,6 +325,7 @@ async function materializeStoredWorld(dirs, id, stored, { plainPaths = false } =
             }
             return shard.data;
         }));
+        const parts = await (category === 'replayJournal' ? readableReplayJournal(reading) : reading);
         if (ARRAY_SHARDS.includes(category) || ARCHIVE_SHARDS.includes(category) || LEGACY_ARRAY_SHARDS.includes(category)) world[category] = parts.flat();
         else world[category] = parts.length ? parts[0] : (['sources', 'storySoFar'].includes(category) ? {} : null);
     }
