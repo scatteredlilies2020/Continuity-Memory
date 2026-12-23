@@ -184,6 +184,9 @@ const validJournal = value => Array.isArray(value) && value.every(entry => typeo
 // it replaces. A journal that already describes `next` (one built while
 // replaying) is kept as it is.
 export function recordReplayJournal(before, journal, next) {
+    // Without a stored Digest there is nothing to step back to, and an erased
+    // memory must not live on in its own history.
+    if (!next.extractions?.length) return [];
     const after = snapshotForJournal(next), supplied = validJournal(next.replayJournal);
     return supplied.at(-1)?.after === digest(after) ? trimmed(supplied) : extendReplayJournal(before, journal, after);
 }

@@ -195,6 +195,21 @@ test('a change that cannot be recorded never blocks a save, a repair or a branch
     } finally { console.warn = warn; }
 });
 
+test('an erased memory leaves nothing behind in its history', async () => {
+    const files = new Map(), chat = await story(4, storage(files)), { id, name, revision, createdAt } = chat.world;
+    assert.equal(chat.world.replayJournal.length, 4);
+    await chat.save({ id, name, revision, createdAt });
+    assert.equal(chat.world.facts.length, 0);
+    assert.deepEqual(chat.world.replayJournal, []);
+    assert.deepEqual(JSON.parse(files.get(`continuity-memory-world-${id}.json`)).shards.replayJournal, []);
+    // A fresh build starts a history of its own.
+    for (let part = 0; part < 3; part++) await chat.digest(part);
+    assert.equal(chat.world.replayJournal.length, 3);
+    const { next, info } = rewind(chat.world, 2);
+    assert.equal(info.rewound, true);
+    same(next, replay(chat.world, 2));
+});
+
 test('a missing or damaged history file never keeps a memory from opening', async () => {
     const warn = console.warn; console.warn = () => {};
     try {

@@ -101,7 +101,13 @@ test('the plugin records undo history for Digest commits and ordinary saves', as
     assert.ok((await call(router.routes.get('GET /worlds'), root)).payload.worlds.every(item => !item.corrupt));
     opened.facts[0].importance = 2;
     assert.equal((await write(opened)).status, 200);
-    assert.equal((await read()).replayJournal.length, 1);
+    world = await read();
+    assert.equal(world.replayJournal.length, 1);
+    // Erasing everything erases the history as well.
+    assert.equal((await write({ id: world.id, name: world.name, revision: world.revision })).status, 200);
+    world = await read();
+    assert.equal(world.facts.length, 0);
+    assert.deepEqual(world.replayJournal, []);
 });
 
 test('Digest delta commits survive duplicate submissions and serialize with ordinary revision-checked writes', async t => {
