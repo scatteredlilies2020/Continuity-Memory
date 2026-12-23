@@ -188,7 +188,17 @@ export function recordReplayJournal(before, journal, next) {
     return supplied.at(-1)?.after === digest(after) ? trimmed(supplied) : extendReplayJournal(before, journal, after);
 }
 
+// Saving and repairing must work even for a damaged memory whose changes cannot
+// be described. It then simply starts without history.
 export function extendReplayJournal(before, journal, after) {
+    try { return extended(before, journal, after); }
+    catch (error) {
+        console.warn('[Continuity] This change could not be added to the undo history.', error);
+        return [];
+    }
+}
+
+function extended(before, journal, after) {
     const beforeHash = digest(before), afterHash = digest(after);
     let entries = validJournal(journal);
     if (entries.length && entries.at(-1).after !== beforeHash) entries = [];
@@ -249,7 +259,12 @@ export function rekeyReplayJournal(world, from, to, anchors = value => value) {
         if (!isObject(value)) return value;
         return Object.fromEntries(Object.entries(value).map(([key, item]) => [key === from ? to : key, rename(item)]));
     };
-    const journal = validJournal(world.replayJournal).map(({ undo, staleBefore, stale }) => ({ undo: text(rename(parse(undo))), before: '', after: '', staleBefore, stale }));
+    let journal = [];
+    try {
+        journal = validJournal(world.replayJournal).map(({ undo, staleBefore, stale }) => ({ undo: text(rename(parse(undo))), before: '', after: '', staleBefore, stale }));
+    } catch (error) {
+        console.warn('[Continuity] The parent’s undo history is unreadable; this branch starts without it.', error);
+    }
     if (journal.length) journal.at(-1).after = digest(snapshotForJournal(world));
     return journal;
 }

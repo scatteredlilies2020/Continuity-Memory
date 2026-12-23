@@ -173,6 +173,29 @@ test('history that does not match the memory is ignored', async () => {
     assert.deepEqual(imported.replayJournal, []);
 });
 
+test('a change that cannot be recorded never blocks a save, a repair or a branch', async () => {
+    const warn = console.warn; console.warn = () => {};
+    try {
+        for (const [first, second] of [[null, { processedMessages: [] }], [{ processedMessages: [] }, null]]) {
+            const chat = await story(4);
+            for (const value of [first, second]) {
+                const next = structuredClone(chat.world);
+                next.sources['character:9:chat:old'] = value;
+                await chat.save(next);
+                assert.deepEqual(chat.world.sources['character:9:chat:old'], value);
+            }
+            await chat.digest(4);
+            const { next } = rewind(chat.world, 3);
+            await chat.save(next);
+            assert.equal(chat.world.extractions.length, 3);
+            assert.equal(chat.world.facts.find(item => item.predicate === 'carries').value, 'Burden 2');
+        }
+        const chat = await story(5), broken = structuredClone(chat.world);
+        broken.replayJournal[1].undo = 'not JSON';
+        assert.equal(forkWorldToBranch(broken, messages.slice(0, 37), `${chatKey} - Branch #1`, chatKey).retained, 4);
+    } finally { console.warn = warn; }
+});
+
 test('undoing the latest Digest and branching use the history too', async () => {
     const chat = await story(9);
     const undone = structuredClone(chat.world), { replayJournal, ...bare } = structuredClone(chat.world);
