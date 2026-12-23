@@ -1,5 +1,6 @@
 import { ARCHIVE_SHARDS, COMPACT_STORAGE_VERSION, compactWorldStorage, restoreWorldStorage } from './storage-compaction.js';
 import { unsupportedStorageVersion } from './legacy-support.js';
+import { alignedReplayJournal, JOURNAL_CHUNK_SIZE, recordReplayJournal, snapshotForJournal } from './replay-journal.js';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
 import { discardLegacyStorySnapshots } from './story-source.js?auto-capacity=1';
 import { syncChronicleBase } from './chronicle.js?auto-capacity=1';
@@ -11,7 +12,7 @@ const INDEX_FILES = ['continuity-memory-index.json', 'continuity-memory-index-re
 const LEGACY_INDEX_FILE = 'continuity-memory-index-backup.json';
 const WORLD_ID_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const FILE_RE = /^[a-z0-9][a-z0-9_.-]{0,220}\.json$/i;
-const ARRAY_SHARDS = ['entities', 'facts', 'states', 'relationships', 'events', 'capsules', 'arcs', 'eras', 'chronicle', 'extractions', 'threads', 'backgrounds', 'corrections'];
+const ARRAY_SHARDS = ['entities', 'facts', 'states', 'relationships', 'events', 'capsules', 'arcs', 'eras', 'chronicle', 'extractions', 'threads', 'backgrounds', 'corrections', 'replayJournal'];
 const LEGACY_ARRAY_SHARDS = ['beliefs'];
 const SINGLE_SHARDS = ['scene', 'sources', 'continuation', 'storySoFar'];
 const ALL_SHARDS = [...SINGLE_SHARDS, ...ARRAY_SHARDS, ...ARCHIVE_SHARDS];
@@ -155,8 +156,9 @@ function splitShardValue(world, category) {
     if (!ARRAY_SHARDS.includes(category) && !ARCHIVE_SHARDS.includes(category)) return [world[category]];
     const values = world[category] || [];
     const parts = [];
-    for (let index = 0; index < values.length; index += SHARD_CHUNK_SIZE) {
-        parts.push(values.slice(index, index + SHARD_CHUNK_SIZE));
+    const size = category === 'replayJournal' ? JOURNAL_CHUNK_SIZE : SHARD_CHUNK_SIZE;
+    for (let index = 0; index < values.length; index += size) {
+        parts.push(values.slice(index, index + size));
     }
     return parts;
 }
@@ -459,6 +461,7 @@ export function createFileStorageApi({ fetchFn = globalThis.fetch, requestHeader
                 throw storageError(`Revision conflict: stored ${current.revision || 0}, received ${input.revision}`, 409);
             }
             const world = normalizeWorld({ ...input, createdAt: current.createdAt }, id);
+            world.replayJournal = recordReplayJournal(snapshotForJournal(current), current.replayJournal, world);
             await writeShardedWorld(world, manifest);
             const index = await loadIndex();
             await retryPendingDeletes(index);
@@ -499,6 +502,7 @@ export function createFileStorageApi({ fetchFn = globalThis.fetch, requestHeader
             } else if (index.worlds[id] || await readWorld(id, true)) id = slug(source.name || id);
             const world = normalizeWorld({ ...source, id, revision: -1 }, id);
             world.revision = 0;
+            world.replayJournal = alignedReplayJournal(world);
             await writeShardedWorld(world);
             index.worlds[id] = summarize(world);
             await saveIndex(index);

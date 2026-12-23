@@ -188,7 +188,8 @@ test('sharded storage rewrites only the changed tail chunk and retains its rollb
     const shardUploads = worldUploads.filter(upload => upload.name !== `continuity-memory-world-${created.world.id}.json`);
 
     assert.equal(secondSave.world.facts.length, 301);
-    assert.equal(shardUploads.length, 1);
+    // The changed tail chunk and the undo history entry for this save.
+    assert.deepEqual(shardUploads.map(upload => /-(facts|replayJournal)-\d{4}-/.exec(upload.name)?.[1]).sort(), ['facts', 'replayJournal']);
     const secondManifest = JSON.parse(server.files.get(`continuity-memory-world-${created.world.id}.json`));
     assert.deepEqual(secondManifest.shards.facts.slice(0, 2).map(entry => entry.file), stableFiles);
     assert.equal(server.files.has(firstManifest.shards.facts[2].file), true);
@@ -234,7 +235,8 @@ test('incremental storage remains bounded for a 4000-message synthetic RP', asyn
     const changedWorldFiles = server.uploads.filter(upload => upload.name.startsWith(`continuity-memory-world-${created.world.id}`));
     const changedShardFiles = changedWorldFiles.filter(upload => upload.name !== `continuity-memory-world-${created.world.id}.json`);
     const incrementalBytes = changedWorldFiles.reduce((total, upload) => total + upload.bytes, 0);
-    assert.equal(changedShardFiles.length, 4);
+    // Facts, events, extractions, sources and this save's undo history entry.
+    assert.equal(changedShardFiles.length, 5);
     assert.ok(incrementalBytes < monolithicBytes * 0.45, `${incrementalBytes} should be much smaller than ${monolithicBytes}`);
 });
 

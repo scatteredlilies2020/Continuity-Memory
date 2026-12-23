@@ -26,6 +26,19 @@ export function digestAnchorId(meta) {
     return `Digest-${stableHash(meta?.chatKey)}-${Number(meta?.from)}-${Number(meta?.to)}`;
 }
 
+// Anchors name their chat. A branch that keeps its parent's would stop
+// recognising its own Chronicle parents the next time Digests are replayed.
+export function rekeyDigestAnchors(value, from, to) {
+    const before = `Digest-${stableHash(from)}-`, after = `Digest-${stableHash(to)}-`;
+    const rename = item => {
+        if (typeof item === 'string') return item.startsWith(before) ? `${after}${item.slice(before.length)}` : item;
+        if (Array.isArray(item)) return item.map(rename);
+        if (!item || typeof item !== 'object') return item;
+        return Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, rename(entry)]));
+    };
+    return rename(value);
+}
+
 function previousInFrame(world, meta, frame) {
     return (world?.capsules || [])
         .filter(item => item?.chatKey === meta?.chatKey && Number(item?.to) < Number(meta?.from))

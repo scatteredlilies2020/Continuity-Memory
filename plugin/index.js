@@ -9,6 +9,7 @@ import { discardLegacyStorySnapshots } from '../extension/story-source.js';
 import { syncChronicleBase } from '../extension/chronicle.js';
 import { assertChronicleChanges } from '../extension/chronicle-validation.js';
 import { mergeExtraction } from '../extension/memory-model.js';
+import { alignedReplayJournal, JOURNAL_CHUNK_SIZE, recordReplayJournal, snapshotForJournal } from '../extension/replay-journal.js';
 import { cancelDetachedJob, createDetachedJob, getDetachedJob, listDetachedJobs, lockDetachedJob, queueDetachedSource, stageDetachedPlan } from './detached-jobs.js';
 import { registerVectorRoutes } from './vector-store.js';
 import { registerModelDiscoveryRoute } from './model-discovery.js';
@@ -26,7 +27,7 @@ const SCHEMA_VERSION = 12;
 const STORAGE_VERSION = 4;
 const READ_STORAGE_VERSIONS = [2, COMPACT_STORAGE_VERSION, STORAGE_VERSION];
 const SHARD_CHUNK_SIZE = 128;
-const ARRAY_SHARDS = ['entities', 'facts', 'states', 'relationships', 'events', 'capsules', 'arcs', 'eras', 'chronicle', 'extractions', 'threads', 'backgrounds', 'corrections'];
+const ARRAY_SHARDS = ['entities', 'facts', 'states', 'relationships', 'events', 'capsules', 'arcs', 'eras', 'chronicle', 'extractions', 'threads', 'backgrounds', 'corrections', 'replayJournal'];
 const LEGACY_ARRAY_SHARDS = ['beliefs'];
 const SINGLE_SHARDS = ['scene', 'sources', 'continuation', 'storySoFar'];
 const ALL_SHARDS = [...SINGLE_SHARDS, ...ARRAY_SHARDS, ...ARCHIVE_SHARDS];
@@ -174,8 +175,9 @@ function splitShardValue(world, category) {
     if (!ARRAY_SHARDS.includes(category) && !ARCHIVE_SHARDS.includes(category)) return [world[category]];
     const values = world[category] || [];
     const parts = [];
-    for (let index = 0; index < values.length; index += SHARD_CHUNK_SIZE) {
-        parts.push(values.slice(index, index + SHARD_CHUNK_SIZE));
+    const size = category === 'replayJournal' ? JOURNAL_CHUNK_SIZE : SHARD_CHUNK_SIZE;
+    for (let index = 0; index < values.length; index += size) {
+        parts.push(values.slice(index, index + size));
     }
     return parts;
 }
@@ -243,6 +245,7 @@ function migrationWorld(source, id) {
     world.revision = Math.max(0, Number(source.revision) || 0);
     world.createdAt = source.createdAt || world.createdAt;
     world.updatedAt = source.updatedAt || world.updatedAt;
+    world.replayJournal = alignedReplayJournal(world);
     return world;
 }
 
@@ -254,6 +257,8 @@ function canonicalValue(value) {
 
 function migrationFingerprint(world) {
     const normalized = migrationWorld(world, world.id);
+    // Portable copies leave out the undo history.
+    delete normalized.replayJournal;
     // Chronicle snapshots are derived from canonical capsules/nodes. Rebuilding
     // an otherwise identical snapshot may refresh only this cache timestamp;
     // it must not make portable or Syncthing recovery fail verification.
@@ -534,7 +539,10 @@ async function updateStoredWorld(dirs, id, update) {
     const world = await withShardWorldLock(dirs, id, async () => {
         const record = await optionalWorldRecord(dirs, id);
         if (!record.world) throw Object.assign(new Error('World not found'), { status: 404 });
+        // Some updates change the loaded memory in place.
+        const before = snapshotForJournal(record.world), journal = record.world.replayJournal;
         const next = update(record.world);
+        if (next) next.replayJournal = recordReplayJournal(before, journal, next);
         if (next) await writeShardedWorldLocked(dirs, next, record.manifest);
         return next || record.world;
     });
@@ -841,6 +849,7 @@ export async function init(router, {
             } else if (await optionalWorld(dirs, id)) id = slug(source.name || id);
             const world = normalizeWorld({ ...source, id, revision: -1 }, id);
             world.revision = 0;
+            world.replayJournal = alignedReplayJournal(world);
             await writeShardedWorld(dirs, world);
             res.status(201).json({ ok: true, world });
         } catch (error) {

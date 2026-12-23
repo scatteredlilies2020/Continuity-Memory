@@ -1,5 +1,6 @@
 import { getRequestHeaders } from '/script.js';
 import { createFileStorageApi } from './file-storage.js?v=0.15.0-testing.30&stored-identity=1&auto-capacity=1';
+import { withoutUnsealedJournal } from './replay-journal.js';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
 import { localRequest } from './local-request.js?pending-recovery=1&mobile-resume=1';
 
@@ -42,7 +43,7 @@ const pluginApi = {
     listWorlds: () => request('/worlds', { timeoutMs: LIBRARY_READ_TIMEOUT_MS }),
     getWorld: id => request(`/worlds/${encodeURIComponent(id)}`, { timeoutMs: LIBRARY_READ_TIMEOUT_MS }),
     createWorld: name => request('/worlds', { method: 'POST', body: JSON.stringify({ name }) }),
-    saveWorld: world => request(`/worlds/${encodeURIComponent(world.id)}`, { method: 'PUT', body: JSON.stringify(world) }),
+    saveWorld: world => request(`/worlds/${encodeURIComponent(world.id)}`, { method: 'PUT', body: JSON.stringify(withoutUnsealedJournal(world)) }),
     commitDigest: (id, commit) => request(`/worlds/${encodeURIComponent(id)}/digest-commits`, { method: 'POST', body: JSON.stringify(commit) }),
     deleteWorld: id => request(`/worlds/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({}) }),
     importWorld: world => request('/import', { method: 'POST', body: JSON.stringify({ world }) }),
