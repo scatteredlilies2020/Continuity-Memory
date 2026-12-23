@@ -170,15 +170,19 @@ export function isSuppressedByCorrection(world, category, item, meta = {}) {
     const legacyFactSelector = category === 'facts' && !addressFactIdentity(item)
         ? `${normalized(item?.subject)}|${normalized(item?.predicate)}`
         : '';
-    const seenRecords = new Set();
+    // Every identity a record was corrected away from stays rejected, not only
+    // the latest one: stored Digests still carry the original wording. Whether
+    // new evidence may bring it back is decided by the record's newest review.
+    const newestByRecord = new Map();
     for (const correction of [...(world?.corrections || [])].reverse()) for (const operation of [...(correction.operations || [])].reverse()) {
         if (operation.category !== category) continue;
         const recordId = operation.recordId || operation.targetId;
-        if (recordId && seenRecords.has(recordId)) continue;
-        if (recordId) seenRecords.add(recordId);
+        if (recordId && !newestByRecord.has(recordId)) newestByRecord.set(recordId, operation);
         if (operation.beforeSelector === selector
             || (operation.after && correctionSelector(category, operation.after) === selector)
-            || (legacyFactSelector && operation.beforeSelector === legacyFactSelector)) return !canAdvanceCorrection(operation, meta);
+            || (legacyFactSelector && operation.beforeSelector === legacyFactSelector)) {
+            return !canAdvanceCorrection(newestByRecord.get(recordId) || operation, meta);
+        }
     }
     return false;
 }
