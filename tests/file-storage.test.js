@@ -234,7 +234,8 @@ test('incremental storage remains bounded for a 4000-message synthetic RP', asyn
     const changedWorldFiles = server.uploads.filter(upload => upload.name.startsWith(`continuity-memory-world-${created.world.id}`));
     const changedShardFiles = changedWorldFiles.filter(upload => upload.name !== `continuity-memory-world-${created.world.id}.json`);
     const incrementalBytes = changedWorldFiles.reduce((total, upload) => total + upload.bytes, 0);
-    assert.equal(changedShardFiles.length, 4);
+    // Facts, events, extractions, sources and this save's undo history entry.
+    assert.equal(changedShardFiles.length, 5);
     assert.ok(incrementalBytes < monolithicBytes * 0.45, `${incrementalBytes} should be much smaller than ${monolithicBytes}`);
 });
 

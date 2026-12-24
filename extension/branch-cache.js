@@ -1,6 +1,8 @@
 import { alignWorldToChat, fingerprintMessage } from './message-digest.js?v=0.15.0-testing.30';
 import { digestStabilityRepairFrom } from './digest-policy.js';
-import { mergeExtraction, removeChatContributions, restoreRetainedReplayRecords } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2&auto-capacity=1';
+import { replayStoredDigests, rewindForReplay } from './memory-model.js?historical-recall=1&stored-replay=1&profile-owner=2&auto-capacity=1';
+import { rekeyReplayJournal } from './replay-journal.js';
+import { rekeyDigestAnchors } from './temporal-anchors.js';
 import { refreshChronicleStory } from './chronicle.js?auto-capacity=1';
 
 function remapWorldChatKey(world, from, to) {
@@ -27,6 +29,9 @@ function remapWorldChatKey(world, from, to) {
         }
         for (const entry of item.history || []) remapRefs(entry);
     };
+    for (const key of ['scene', 'entities', 'facts', 'beliefs', 'states', 'relationships', 'events', 'capsules', 'arcs', 'eras', 'chronicle', 'threads', 'backgrounds', 'corrections']) {
+        if (remapped[key]) remapped[key] = rekeyDigestAnchors(remapped[key], from, to);
+    }
     remapRefs(remapped.scene);
     for (const key of ['entities', 'facts', 'beliefs', 'states', 'relationships', 'events', 'capsules', 'arcs', 'eras', 'chronicle', 'extractions', 'threads', 'backgrounds']) {
         for (const item of remapped[key] || []) remapRefs(item);
@@ -183,21 +188,26 @@ function reuseWorldPrefix(world, currentMessages, targetChatKey, sourceKey) {
     // Avoid rebuilding the entire world just to change its chat identifier.
     const completePrefix = !Number.isFinite(repairFrom)
         && retained.length === (world.extractions || []).filter(item => item?.chatKey === sourceKey).length;
+    const renameAnchors = value => rekeyDigestAnchors(value, sourceKey, targetChatKey);
     const branchedWorld = completePrefix ? previousWorld : structuredClone(previousWorld);
     if (!completePrefix) {
-        removeChatContributions(branchedWorld, targetChatKey);
-        for (const item of retained) {
-            mergeExtraction(branchedWorld, structuredClone(item.result), {
-                chatKey: targetChatKey,
-                from: Number(item.from),
-                to: Number(item.to),
-                allowStateUpdates: true,
-                replayStoredExtraction: true,
-                messageFingerprints: extractionFingerprints(item, stored)
-                    .map(([index, fingerprint]) => ({ index, fingerprint })),
-            });
-        }
-        restoreRetainedReplayRecords(branchedWorld, previousWorld, targetChatKey, { rekeyed: sourceKey !== targetChatKey });
+        const digests = retained.map(item => ({ ...item, allowStateUpdates: true, messageFingerprints: extractionFingerprints(item, stored)
+            .map(([index, fingerprint]) => ({ index, fingerprint })) }));
+        // The undo history belongs to the parent's chat identifier, so step
+        // back there first and give the result this branch's identifier.
+        const earlier = rewindForReplay(world, sourceKey, digests);
+        const rekeyed = memory => {
+            const next = remapWorldChatKey(memory, sourceKey, targetChatKey);
+            return { ...next, replayJournal: rekeyReplayJournal(next, sourceKey, targetChatKey, renameAnchors) };
+        };
+        replayStoredDigests(branchedWorld, targetChatKey, digests, {
+            currentWorld: previousWorld,
+            earlier: earlier && rekeyed(earlier),
+            rekeyed: sourceKey !== targetChatKey,
+        });
+    }
+    if (completePrefix && branchedWorld.replayJournal) {
+        branchedWorld.replayJournal = rekeyReplayJournal(branchedWorld, sourceKey, targetChatKey, renameAnchors);
     }
     refreshChronicleStory(branchedWorld, targetChatKey);
 

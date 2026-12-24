@@ -18,10 +18,15 @@ export function clonePortableWorld(world, clone = globalThis.structuredClone) {
     return JSON.parse(JSON.stringify(world));
 }
 
+// The undo history only speeds up repairs. It is not part of the memory.
+function withoutReplayJournal({ replayJournal, ...world }) {
+    return world;
+}
+
 export function createPortableSnapshot(world, embeddedAt = new Date().toISOString()) {
     return {
         schemaVersion: PORTABLE_SCHEMA_VERSION,
         embeddedAt,
-        world: clonePortableWorld(world),
+        world: withoutReplayJournal(clonePortableWorld(world)),
     };
 }
