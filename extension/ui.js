@@ -45,6 +45,7 @@ import { fetchDirectModelIds, fetchEmbeddingModelIds } from './model-discovery.j
 import { bindModelSelector, populateModelSelector, syncModelSelector } from './model-selector.js?model-selection=1';
 import { createCredentialMemory, directCredentialContext, embeddingCredentialContext } from './credential-memory.js?connection-memory=1&voyage=1';
 import { embedPortableMemoryInChatExport, getPortableSnapshotFromChatExport, parseChatExport, removePortableMemoryFromChatExport } from './chat-export-portability.js?attachment-history=1';
+import { withMatchingReplayJournal } from './replay-journal.js';
 import { forkWorldToBranch, recoverTruncatedChatPrefix } from './branch-cache.js?v=0.15.0-testing.30&historical-recall=1&tail-recovery=1&profile-owner=2&auto-capacity=1';
 import { inheritBranchEmbeddings } from './branch-embeddings.js?embedding-resume=1&voyage=1';
 import { clampReviewFontSize, DEFAULT_REVIEW_FONT_SIZE, extractionReviewRecoveryAction, pinchedReviewFontSize, REVIEW_FONT_STEP, touchDistance } from './review-display.js?v=0.15.0-testing.30';
@@ -1225,8 +1226,16 @@ export async function ensureCurrentChatMemory(createIfMissing = false, recoverSt
             let alignment;
             let verifiedStored = null;
             let existing = worlds.find(item => item.id === portable.world.id) || null;
+            let inherited = portable.world;
+            if (parentChatKey && existing && !existing.corrupt) {
+                // Borrow the parent's undo history, so that a branch near the
+                // end does not have to merge every earlier Digest again.
+                try { inherited = withMatchingReplayJournal(portable.world, (await api.getWorld(existing.id)).world); }
+                catch (error) { console.warn('[Continuity] The parent’s undo history is unavailable; replaying its Digests.', error); }
+                if (!current()) return null;
+            }
             try {
-                alignment = verifyMemoryAlignment(portable.world, {
+                alignment = verifyMemoryAlignment(inherited, {
                     allowBranchReuse: Boolean(parentChatKey),
                     sourceChatKey: parentChatKey,
                 });

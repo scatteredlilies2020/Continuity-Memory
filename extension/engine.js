@@ -25,7 +25,7 @@ import { requestExtractionReview } from './extraction-review.js';
 import { assertReviewedMemoryContent } from './review-content.js';
 import { parseJsonResponse } from './json-response.js';
 import { migrateLegacyBeliefs } from './attributed-beliefs.js';
-import { addDerivedChronicle, freshResetResiduals, getLatestDigestUndoStatus as inspectLatestDigestUndo, mergeExtraction, promoteStoredTailSnapshot, removeChatContributions, replaceExtraction, resetWorldHierarchy, resetWorldMemory, restoreRetainedReplayRecords, undoLatestDigestExtraction } from './memory-model.js?historical-recall=1&stored-replay=1&digest-narrative=1&profile-owner=2&auto-capacity=1';
+import { addDerivedChronicle, freshResetResiduals, getLatestDigestUndoStatus as inspectLatestDigestUndo, mergeExtraction, promoteStoredTailSnapshot, replaceExtraction, replayStoredDigests, resetWorldHierarchy, resetWorldMemory, undoLatestDigestExtraction } from './memory-model.js?historical-recall=1&stored-replay=1&digest-narrative=1&profile-owner=2&auto-capacity=1';
 import { extractionResponseTokens, memoryResponseTokens, resolveMemoryResponseTokens } from './memory-response-policy.js?pending-recovery=1&output-recovery=2';
 import { outputTokenPayload } from './model-compatibility.js?v=0.15.0-testing.30';
 import { authoritativeMetaBoundaries, formatExtractionMessages, inWorldSourceEvidence, precedingUserAttributionContext } from './extraction-context.js?v=0.15.0-testing.37&chronicle-summary-recovery=1';
@@ -2355,19 +2355,7 @@ export async function repairDivergedBranch({ sourceMessages = null, sourceMutati
         const previousStory = structuredClone(targetWorld.storySoFar?.[chatKey]);
         const recovery = storyRecoveryFor(targetWorld);
         appliedStoryRecovery = recovery;
-        const previousWorld = structuredClone(targetWorld);
-        removeChatContributions(targetWorld, chatKey);
-        for (const item of retained) {
-            mergeExtraction(targetWorld, item.result, {
-                chatKey,
-                from: Number(item.from),
-                to: Number(item.to),
-                allowStateUpdates: true,
-                replayStoredExtraction: true,
-                messageFingerprints: item.messageFingerprints || [],
-            });
-        }
-        restoreRetainedReplayRecords(targetWorld, previousWorld, chatKey);
+        replayStoredDigests(targetWorld, chatKey, retained.map(item => ({ ...item, allowStateUpdates: true })));
         if (recovery.changed) applyStoryRecovery(targetWorld, recovery);
         else if (previousStory && previousStory.sourceMode !== 'chronicle') {
             targetWorld.storySoFar ||= {};
@@ -2469,21 +2457,7 @@ export async function repairTailRollback({ allowChanged = false } = {}) {
             });
         }
         const replay = [...retained, ...partial].sort((a, b) => a.from - b.from || a.to - b.to);
-        const apply = world => {
-            const previousWorld = structuredClone(world);
-            removeChatContributions(world, chatKey);
-            for (const item of replay) {
-                mergeExtraction(world, item.result, {
-                    chatKey,
-                    from: item.from,
-                    to: item.to,
-                    allowStateUpdates: true,
-                    replayStoredExtraction: true,
-                    messageFingerprints: item.messageFingerprints,
-                });
-            }
-            restoreRetainedReplayRecords(world, previousWorld, chatKey);
-        };
+        const apply = world => { replayStoredDigests(world, chatKey, replay); };
         apply(sourceWorld);
         try {
             sourceWorld = (await api.saveWorld(sourceWorld)).world;

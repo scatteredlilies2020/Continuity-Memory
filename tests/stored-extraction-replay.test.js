@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { mergeExtraction, removeChatContributions, restoreRetainedReplayRecords, undoLatestDigestExtraction } from '../extension/memory-model.js';
+import { mergeExtraction, removeChatContributions, replayStoredDigests, restoreRetainedReplayRecords, undoLatestDigestExtraction } from '../extension/memory-model.js';
 import { activeChronicleNodes, addChroniclePromotion } from '../extension/chronicle.js';
 import { fingerprintMessage } from '../extension/message-digest.js';
 import { analyzeBranchDivergence } from '../extension/coverage.js';
@@ -122,7 +122,7 @@ test('deletion repair replays legacy entries, removes the stale suffix, and clea
             value.sources.chat.processedMessages, value.extractions, 'chat'),
         stableStoryMessages: active => active, fingerprintMessage,
         planStoryMutationRecovery: () => ({ changed: false, checkpointTo: null }),
-        mergeExtraction, removeChatContributions, restoreRetainedReplayRecords,
+        replayStoredDigests,
         updateRuntime: patch => Object.assign(runtime, patch),
         api: { saveWorld: async value => { saves++; assertChronicleChanges(value, previous); return { world: value }; } },
         embedWorldInChat: async () => {}, queueMicrotask: () => {}, processQueue: () => {},

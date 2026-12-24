@@ -1,3 +1,4 @@
+import { extendReplayJournal, rewindReplayJournal, sealReplayJournal, snapshotForJournal } from './replay-journal.js';
 import { supportingHistory, supportingIdentity, retainSupportingHistory, filterSupportingSources } from './supporting-memories.js?v=0.15.0-testing.30&historical-recall=1';
 import { LEGACY_DIGEST_RESCAN_MESSAGE } from './legacy-support.js';
 import { EXTRACTION_VERSION } from './coverage.js';
@@ -1733,18 +1734,31 @@ function replayIdentity(collection, item, chatKey) {
     return '';
 }
 
+const REPLAYED_COLLECTIONS = ['entities', 'facts', 'states', 'relationships', 'events', 'threads', 'backgrounds', 'capsules', 'extractions'];
+
+// Finds the record of `previousWorld` that a replayed record stands for.
+function replayedIdentities(previousWorld, chatKey) {
+    const byCollection = new Map(REPLAYED_COLLECTIONS.map(collection => {
+        const records = new Map();
+        for (const item of previousWorld?.[collection] || []) {
+            const identity = replayIdentity(collection, item, chatKey);
+            if (identity) records.set(identity, item);
+        }
+        return [collection, records];
+    }));
+    return (collection, item) => {
+        const identity = byCollection.has(collection) ? replayIdentity(collection, item, chatKey) : '';
+        return identity ? byCollection.get(collection).get(identity) : null;
+    };
+}
+
 export function restoreRetainedReplayRecords(world, previousWorld, chatKey, options) {
     migrateLegacyBeliefs(world);
     migrateLegacyBeliefs(previousWorld);
-    for (const collection of ['entities', 'facts', 'states', 'relationships', 'events', 'threads', 'backgrounds', 'capsules', 'extractions']) {
-        const previousByIdentity = new Map();
-        for (const item of previousWorld?.[collection] || []) {
-            const identity = replayIdentity(collection, item, chatKey);
-            if (identity) previousByIdentity.set(identity, item);
-        }
+    const previousRecord = replayedIdentities(previousWorld, chatKey);
+    for (const collection of REPLAYED_COLLECTIONS) {
         for (const item of world?.[collection] || []) {
-            const identity = replayIdentity(collection, item, chatKey);
-            const previous = identity ? previousByIdentity.get(identity) : null;
+            const previous = previousRecord(collection, item);
             if (!previous?.id) continue;
             item.id = previous.id;
             if (previous.createdAt) item.createdAt = previous.createdAt;
@@ -1793,6 +1807,105 @@ export function restoreRetainedReplayRecords(world, previousWorld, chatKey, opti
     return world;
 }
 
+// The last Digests a replay merges also refill the undo history, so the next
+// removal in that stretch does not merge them again.
+const JOURNALED_REPLAY_DIGESTS = 64;
+
+const sameStoredDigest = (stored, digest) => Number(stored.from) === Number(digest.from) && Number(stored.to) === Number(digest.to)
+    && JSON.stringify(stored.result) === JSON.stringify(digest.result)
+    && JSON.stringify(stored.messageFingerprints || []) === JSON.stringify(digest.messageFingerprints || []);
+
+// The most recent earlier memory that `digests` can continue from, or null.
+// It may hold only Digests that are being kept, in an unbroken run from the
+// first one, and every other chat in this memory exactly as it is now. Holding
+// none is useful only in a continuation, whose inherited records a replay
+// cannot return to their earlier values.
+export function rewindForReplay(world, chatKey, digests) {
+    const ordered = [...digests].sort((a, b) => Number(a.from) - Number(b.from) || Number(a.to) - Number(b.to));
+    const others = item => (item.extractions || []).filter(entry => entry.chatKey !== chatKey).map(entry => JSON.stringify(entry)).sort().join('\n');
+    const otherChats = others(world);
+    const corrections = new Set((world.corrections || []).map(item => item.id));
+    const accept = earlier => {
+        const held = orderedChatExtractions(earlier, chatKey);
+        return (held.length > 0 || world.continuation?.originWorldId) && held.length <= ordered.length
+            && held.every((item, index) => sameStoredDigest(item, ordered[index]))
+            && (earlier.corrections || []).every(item => corrections.has(item.id))
+            && others(earlier) === otherChats;
+    };
+    return rewindReplayJournal(world, accept);
+}
+
+// Corrections outlive the Digests removed with them. Those the rewind stepped
+// over return in their reviewed order, on the same terms as a replay.
+function restoreRewoundCorrections(world, earlierCorrections, chatKey) {
+    const held = new Set((earlierCorrections || []).map(item => item.id));
+    const missing = (world.corrections || []).filter(item => !held.has(item.id));
+    for (const { operations } of missing) for (const operation of operations || []) {
+        const records = world[operation.category] ||= [];
+        const index = records.findIndex(item => item.id === operation.recordId);
+        if (operation.action === 'delete') { if (index >= 0) records.splice(index, 1); }
+        else if (operation.afterRecord && index >= 0) records[index] = structuredClone(operation.afterRecord);
+        else if (operation.afterRecord) records.push(structuredClone(operation.afterRecord));
+    }
+    for (const { category, record } of correctionBaselines(world, chatKey)) {
+        if (!(world[category] || []).some(item => item.id === record.id)) (world[category] ||= []).push(record);
+    }
+    const latest = (world.scene?.sources || []).filter(source => source?.chatKey === chatKey)
+        .reduce((newest, source) => !newest || Number(source.to) >= Number(newest.to) ? source : newest, null);
+    if (latest) reapplySceneEdits(world, latest);
+}
+
+// Bring `world` to exactly these stored Digests for one chat. Steps back
+// through the undo history when it reaches far enough and merges every Digest
+// again when it does not. `earlier` supplies an already rewound memory.
+export function replayStoredDigests(world, chatKey, digests, { currentWorld = structuredClone(world), earlier, rekeyed = false, finish } = {}) {
+    const base = earlier === undefined ? rewindForReplay(currentWorld, chatKey, digests) : earlier;
+    let remaining = digests, journal = [], before;
+    if (base) {
+        journal = base.replayJournal;
+        before = snapshotForJournal(base);
+        for (const collection of [...REPLAYED_COLLECTIONS, 'arcs', 'eras', 'scene']) world[collection] = base[collection];
+        // Other chats keep their current progress; their Digests are the same.
+        world.sources = { ...world.sources };
+        delete world.sources[chatKey];
+        if (base.sources?.[chatKey]) world.sources[chatKey] = base.sources[chatKey];
+        removeChronicleChat(world, chatKey);
+        const held = orderedChatExtractions(world, chatKey);
+        remaining = digests.filter(item => !held.some(stored => Number(stored.from) === Number(item.from) && Number(stored.to) === Number(item.to)));
+        restoreRewoundCorrections(world, base.corrections, chatKey);
+        if (world.sources?.[chatKey]) world.sources[chatKey].requiredMemoryIndexes = [];
+    } else {
+        removeChatContributions(world, chatKey);
+    }
+    // Records only get their established IDs back once the replay is complete.
+    // The history describes them with those IDs from the start.
+    const previousRecord = replayedIdentities(currentWorld, chatKey);
+    const established = (collection, record) => {
+        const previous = collection === 'scene' ? currentWorld.scene : previousRecord(collection, record);
+        return previous?.id ? { ...record, id: previous.id, ...(previous.createdAt ? { createdAt: previous.createdAt } : {}) } : record;
+    };
+    remaining.forEach((item, index) => {
+        const journaled = remaining.length - index <= JOURNALED_REPLAY_DIGESTS;
+        if (journaled && !before) before = snapshotForJournal(world, established);
+        mergeExtraction(world, structuredClone(item.result), {
+            chatKey,
+            from: Number(item.from),
+            to: Number(item.to),
+            allowStateUpdates: item.allowStateUpdates !== false,
+            replayStoredExtraction: true,
+            messageFingerprints: structuredClone(item.messageFingerprints || []),
+        });
+        if (!journaled) return;
+        const after = snapshotForJournal(world, established);
+        journal = extendReplayJournal(before, journal, after);
+        before = after;
+    });
+    restoreRetainedReplayRecords(world, currentWorld, chatKey, { rekeyed });
+    finish?.(world);
+    world.replayJournal = sealReplayJournal(before ? extendReplayJournal(before, journal, snapshotForJournal(world)) : []);
+    return { rewound: Boolean(base), merged: remaining.length };
+}
+
 function orderedChatExtractions(world, chatKey) {
     return (world?.extractions || [])
         .filter(item => item?.chatKey === chatKey && Number.isFinite(Number(item.from)) && Number.isFinite(Number(item.to)))
@@ -1834,31 +1947,20 @@ export function undoLatestDigestExtraction(world, chatKey, expectedExtractionId 
         .filter(item => Number(item.from) !== status.from || Number(item.to) !== status.to);
     const target = orderedChatExtractions(world, chatKey)
         .find(item => Number(item.from) === status.from && Number(item.to) === status.to);
-    const previousWorld = structuredClone(world);
     const previousChronicleIds = new Set((world.chronicle || []).filter(item => Number(item.level) > 0).map(item => item.id));
 
-    removeChatContributions(world, chatKey);
-    for (const item of retained) {
-        mergeExtraction(world, structuredClone(item.result), {
-            chatKey,
-            from: Number(item.from),
-            to: Number(item.to),
-            allowStateUpdates: item.allowStateUpdates !== false,
-            replayStoredExtraction: true,
-            messageFingerprints: structuredClone(item.messageFingerprints || []),
-        });
-    }
-    restoreRetainedReplayRecords(world, previousWorld, chatKey);
-    const requiredMemoryIndexes = (target?.messageFingerprints || [])
-        .map(item => Number(item.index))
-        .filter(Number.isFinite);
-    const fallbackIndexes = Array.from({ length: Math.max(0, status.to - status.from + 1) }, (_, offset) => status.from + offset);
-    const alreadyRequired = (world.sources?.[chatKey]?.requiredMemoryIndexes || []).map(Number).filter(Number.isFinite);
-    world.sources ||= {};
-    world.sources[chatKey] = {
-        ...(world.sources[chatKey] || {}),
-        requiredMemoryIndexes: [...new Set([...alreadyRequired, ...(requiredMemoryIndexes.length ? requiredMemoryIndexes : fallbackIndexes)])].sort((a, b) => a - b),
-    };
+    replayStoredDigests(world, chatKey, retained, { finish: () => {
+        const requiredMemoryIndexes = (target?.messageFingerprints || [])
+            .map(item => Number(item.index))
+            .filter(Number.isFinite);
+        const fallbackIndexes = Array.from({ length: Math.max(0, status.to - status.from + 1) }, (_, offset) => status.from + offset);
+        const alreadyRequired = (world.sources?.[chatKey]?.requiredMemoryIndexes || []).map(Number).filter(Number.isFinite);
+        world.sources ||= {};
+        world.sources[chatKey] = {
+            ...(world.sources[chatKey] || {}),
+            requiredMemoryIndexes: [...new Set([...alreadyRequired, ...(requiredMemoryIndexes.length ? requiredMemoryIndexes : fallbackIndexes)])].sort((a, b) => a - b),
+        };
+    } });
 
     const retainedChronicleIds = new Set((world.chronicle || []).filter(item => Number(item.level) > 0).map(item => item.id));
     return {

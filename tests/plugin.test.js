@@ -8,6 +8,7 @@ import { pruneWorldShards, waitForStorageMaintenance, withShardWorldLock } from 
 import { readStorageJson } from '../plugin/storage-json.js';
 import { waitForStorageMigration } from '../plugin/storage-migration.js';
 import { applyManualMemoryEdit } from '../extension/memory-edit.js';
+import { replayStoredDigests } from '../extension/memory-model.js';
 import { DETACHED_DIGEST_PROMPT } from '../extension/digest-request.js';
 
 function mockRouter() {
@@ -53,6 +54,61 @@ async function call(handler, root, { body = {}, params = {}, query = {}, headers
     await handler(req, res);
     return { status, payload };
 }
+
+test('the plugin records undo history for Digest commits and ordinary saves', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-replay-journal-'));
+    t.after(async () => {
+        await waitForStorageMaintenance({ root: path.join(root, 'continuity-memory') });
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    const router = mockRouter();
+    await init(router, { syncExtension: false });
+    const { payload: { world: created } } = await call(router.routes.get('POST /worlds'), root, { body: { name: 'Journal' } });
+    const params = { id: created.id }, chatKey = 'character:0:chat:test';
+    const read = async () => (await call(router.routes.get('GET /worlds/:id'), root, { params })).payload.world;
+    const write = body => call(router.routes.get('PUT /worlds/:id'), root, { params, body: JSON.parse(JSON.stringify(body)) });
+    for (let part = 0; part < 4; part++) {
+        const response = await call(router.routes.get('POST /worlds/:id/digest-commits'), root, { params, body: {
+            commitId: `6d865e3d-6e24-4c69-b615-381fa36a6d1${part}`,
+            result: { chronicleEntry: `Alice made tea ${part}.`, sceneCapsule: { title: `Tea ${part}`, beats: [`Alice made tea ${part}.`] },
+                facts: [{ subject: 'Alice', predicate: 'prefers', value: `Tea ${part}`, category: 'habit', importance: 3 }] },
+            meta: { chatKey, from: part, to: part, messageFingerprints: [{ index: part, fingerprint: `print ${part}` }] },
+        } });
+        assert.equal(response.status, 200);
+    }
+    let world = await read();
+    assert.equal(world.replayJournal.length, 4);
+    // An ordinary save arrives without the history; the stored one is extended.
+    const { replayJournal, ...edited } = applyManualMemoryEdit(world, { category: 'facts', id: world.facts[0].id }, { importance: 5 }, { chatKey, to: 3 }).world;
+    assert.equal((await write(edited)).status, 200);
+    world = await read();
+    assert.equal(world.replayJournal.length, 5);
+    // A repair supplies its own shortened history, which is stored as it is.
+    const repaired = structuredClone(world);
+    const digests = repaired.extractions.filter(item => item.to < 2);
+    assert.equal(replayStoredDigests(repaired, chatKey, digests).rewound, true);
+    assert.equal((await write(repaired)).status, 200);
+    world = await read();
+    assert.equal(world.extractions.length, 2);
+    assert.equal(world.facts[0].importance, 5);
+    assert.deepEqual(world.replayJournal, JSON.parse(JSON.stringify(repaired.replayJournal)));
+    // Losing the history files costs the history, never the memory.
+    const shards = path.join(root, 'continuity-memory', 'worlds', `${created.id}.shards`);
+    for (const name of await fs.readdir(shards)) if (name.startsWith('replayJournal-')) await fs.unlink(path.join(shards, name));
+    const opened = await read();
+    assert.deepEqual({ ...opened, replayJournal: 0 }, { ...world, replayJournal: 0 });
+    assert.deepEqual(opened.replayJournal, []);
+    assert.ok((await call(router.routes.get('GET /worlds'), root)).payload.worlds.every(item => !item.corrupt));
+    opened.facts[0].importance = 2;
+    assert.equal((await write(opened)).status, 200);
+    world = await read();
+    assert.equal(world.replayJournal.length, 1);
+    // Erasing everything erases the history as well.
+    assert.equal((await write({ id: world.id, name: world.name, revision: world.revision })).status, 200);
+    world = await read();
+    assert.equal(world.facts.length, 0);
+    assert.deepEqual(world.replayJournal, []);
+});
 
 test('Digest delta commits survive duplicate submissions and serialize with ordinary revision-checked writes', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-digest-delta-'));

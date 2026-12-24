@@ -83,7 +83,8 @@ export function createContinuationPackage(world, exportedAt = new Date().toISOSt
             revision: Math.max(0, Number(world.revision) || 0),
         },
         instructions: 'Open the destination chat, then choose Start continuation arc in Continuity Memory and select this file.',
-        world: clone(world),
+        // The undo history belongs to the finished chat.
+        world: clone({ ...world, replayJournal: undefined }),
         ...(recap === undefined ? {} : { recap: validateContinuationRecap(recap) }),
         ...(hasDialogue ? { recentDialogue: validateContinuationDialogue(recentDialogue) } : {}),
     };
@@ -98,6 +99,7 @@ export function prepareContinuationWorld(value, { chatKey, attachedAt = new Date
     if (!source.id || !source.name) throw new Error('The continuation file does not contain a valid source memory.');
 
     const world = clone(source);
+    delete world.replayJournal;
     const inheritedKey = inheritedChatKey(source.id);
     for (const collection of INHERITED_COLLECTIONS) {
         world[collection] = (Array.isArray(source[collection]) ? source[collection] : [])
